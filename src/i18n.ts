@@ -9,9 +9,15 @@ const resources = {
   ru,
 };
 
+const initialLng =
+  typeof localStorage !== "undefined" &&
+  localStorage.getItem("obsy:lang") === "ru"
+    ? "ru"
+    : "en";
+
 i18n.use(initReactI18next).init({
   resources,
-  lng: "en",
+  lng: initialLng,
   fallbackLng: "en",
   interpolation: {
     escapeValue: false,

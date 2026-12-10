@@ -202,8 +202,8 @@ impl Launcher {
     pub async fn install_version(&mut self) -> Result<(), Box<dyn Error + Send + Sync>> {
         fs::create_dir_all(self.game_dir.join("versions").join(&self.version.id)).await?;
 
-        let _ = self.download_version().await;
-        let _ = self.install_modded_versions().await;
+        self.download_version().await?;
+        self.install_modded_versions().await?;
 
         Ok(())
     }
@@ -218,24 +218,58 @@ impl Launcher {
         let client = super::utils::get_http_client();
 
         if !version_json_path.exists() {
-            let version_manifest_url =
-                "https://piston-meta.mojang.com/mc/game/version_manifest_v2.json";
-            let version_manifest: serde_json::Value = client
-                .get(version_manifest_url)
+            let mut version_url: Option<String> = None;
+            let cached_manifest_path = self.game_dir.join("version_manifest.json");
+            if let Ok(cached_bytes) = fs::read(&cached_manifest_path).await {
+                if let Ok(cached_manifest) =
+                    serde_json::from_slice::<serde_json::Value>(&cached_bytes)
+                {
+                    version_url = cached_manifest["versions"]
+                        .as_array()
+                        .and_then(|versions| {
+                            versions.iter().find(|version| {
+                                version["id"].as_str() == Some(self.version.id.as_str())
+                            })
+                        })
+                        .and_then(|version| version["url"].as_str())
+                        .map(str::to_string);
+                }
+            }
+
+            let version_url = match version_url {
+                Some(url) => url,
+                None => {
+                    let version_manifest_url =
+                        "https://piston-meta.mojang.com/mc/game/version_manifest_v2.json";
+                    let version_manifest: serde_json::Value = client
+                        .get(version_manifest_url)
+                        .send()
+                        .await?
+                        .error_for_status()?
+                        .json()
+                        .await?;
+                    version_manifest["versions"]
+                        .as_array()
+                        .and_then(|versions| {
+                            versions.iter().find(|version| {
+                                version["id"].as_str() == Some(self.version.id.as_str())
+                            })
+                        })
+                        .and_then(|version| version["url"].as_str())
+                        .map(str::to_string)
+                        .ok_or_else(|| {
+                            LauncherError(format!("Minecraft {} is unavailable", self.version.id))
+                        })?
+                }
+            };
+
+            let version_json: serde_json::Value = client
+                .get(&version_url)
                 .send()
                 .await?
+                .error_for_status()?
                 .json()
                 .await?;
-            let version_url = version_manifest["versions"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .find(|v| v["id"].as_str().unwrap() == self.version.id)
-                .unwrap()["url"]
-                .as_str()
-                .unwrap();
-            let version_json: serde_json::Value =
-                client.get(version_url).send().await?.json().await?;
             let version_json_str = serde_json::to_string(&version_json)?;
             fs::write(&version_json_path, version_json_str).await?;
 
@@ -249,13 +283,21 @@ impl Launcher {
             .join(&format!("{}.jar", self.version.id));
 
         if !version_jar_path.exists() {
-            let version_json: serde_json::Value =
-                serde_json::from_str(&fs::read_to_string(&version_json_path).await?)?;
+            let version_json = if self.version.profile.is_object() {
+                self.version.profile.clone()
+            } else {
+                serde_json::from_str(&fs::read_to_string(&version_json_path).await?)?
+            };
             let version_jar_url = version_json["downloads"]["client"]["url"]
                 .as_str()
-                .unwrap()
-                .to_string();
-            let version_jar = client.get(&version_jar_url).send().await?.bytes().await?;
+                .ok_or_else(|| LauncherError("Minecraft client URL is missing".into()))?;
+            let version_jar = client
+                .get(version_jar_url)
+                .send()
+                .await?
+                .error_for_status()?
+                .bytes()
+                .await?;
             fs::write(&version_jar_path, version_jar).await?;
         }
 
@@ -265,120 +307,135 @@ impl Launcher {
     async fn install_modded_versions(&mut self) -> Result<(), Box<dyn Error + Send + Sync>> {
         let client = super::utils::get_http_client();
         if self.version.forge.enabled || self.version.neoforge.enabled {
-            let forge_installer_path = if self.version.forge.enabled {
-                self.version
-                    .forge
-                    .version_path
-                    .join(&format!("{}-installer.jar", self.version.forge.combined))
-            } else {
-                self.version
-                    .neoforge
-                    .version_path
-                    .join(&format!("{}-installer.jar", self.version.neoforge.combined))
-            };
-
-            let forge_installer_url = if self.version.forge.enabled {
-                format!(
-                    "https://maven.creeperhost.net/net/minecraftforge/forge/{}-{}/{}-installer.jar",
-                    self.version.id, self.version.loader_version, self.version.forge.combined
-                )
-            } else {
-                format!(
-                    "https://maven.neoforged.net/releases/net/neoforged/neoforge/{}/{}-installer.jar",
-                    self.version.loader_version, self.version.neoforge.combined
-                )
-            };
-            let forge_installer = client.get(&forge_installer_url).send().await?;
-
-            if !forge_installer.status().is_success() {
-                fs::remove_dir_all(self.game_dir.join("versions").join(&self.version.id)).await?;
-                self.version.profile = serde_json::Value::Null;
-                return Err(Box::from(LauncherError(
-                    "Failed to download installer jar".to_string(),
-                )));
-            }
-
-            if self.version.forge.enabled {
-                fs::create_dir_all(&self.version.forge.version_path).await?;
-            } else {
-                fs::create_dir_all(&self.version.neoforge.version_path).await?;
-            }
-
-            fs::write(&forge_installer_path, forge_installer.bytes().await?).await?;
-
-            // Legacy versions of Forge are packaged differently, requiring custom extraction logic for the installer profile and JAR.
-            if self.version.forge.legacy {
-                extract_file(
-                    &forge_installer_path,
-                    "install_profile.json",
-                    &self.version.forge.version_path,
-                )
-                .await?;
-                let install_profile_json = fs::read_to_string(
-                    self.version.forge.version_path.join("install_profile.json"),
-                )
-                .await?;
-                let install_profile_json: serde_json::Value =
-                    serde_json::from_str(&install_profile_json)?;
-
-                self.version.modded_profile = install_profile_json["versionInfo"].clone();
-
+            let already_installed = if self.version.forge.enabled && self.version.forge.legacy {
                 let universal_jar_path = self
                     .version
                     .forge
                     .version_path
                     .join(&format!("{}.jar", self.version.forge.combined));
-                extract_file(
-                    &forge_installer_path,
-                    install_profile_json["install"]["filePath"]
-                        .as_str()
-                        .unwrap(),
-                    &universal_jar_path,
-                )
-                .await?;
+                self.version.modded_profile.is_object() && universal_jar_path.exists()
             } else {
-                extract_file(
-                    &forge_installer_path,
-                    "data/client.lzma",
-                    &self.game_dir.join("data").join("client.lzma"),
-                )
-                .await?;
+                self.version.modded_profile.is_object()
+                    && self.version.forge.install_profile.is_object()
+                    && self.game_dir.join("data").join("client.lzma").exists()
+            };
 
-                let profile_path = if self.version.forge.enabled {
+            if !already_installed {
+                let forge_installer_path = if self.version.forge.enabled {
                     self.version
                         .forge
                         .version_path
-                        .join(format!("{}.json", self.version.forge.combined))
+                        .join(&format!("{}-installer.jar", self.version.forge.combined))
                 } else {
                     self.version
                         .neoforge
                         .version_path
-                        .join(format!("{}.json", self.version.neoforge.combined))
+                        .join(&format!("{}-installer.jar", self.version.neoforge.combined))
                 };
-                extract_file(&forge_installer_path, "version.json", &profile_path).await?;
-                let profile_json = fs::read_to_string(&profile_path).await?;
-                let profile_json: serde_json::Value = serde_json::from_str(&profile_json)?;
 
-                let install_profile_path =
-                    profile_path.parent().unwrap().join("install_profile.json");
-                extract_file(
-                    &forge_installer_path,
-                    "install_profile.json",
-                    &install_profile_path,
+                let forge_installer_url = if self.version.forge.enabled {
+                    format!(
+                    "https://maven.creeperhost.net/net/minecraftforge/forge/{}-{}/{}-installer.jar",
+                    self.version.id, self.version.loader_version, self.version.forge.combined
                 )
-                .await?;
-                let install_profile_json = fs::read_to_string(&install_profile_path).await?;
-                let install_profile_json: serde_json::Value =
-                    serde_json::from_str(&install_profile_json)?;
+                } else {
+                    format!(
+                    "https://maven.neoforged.net/releases/net/neoforged/neoforge/{}/{}-installer.jar",
+                    self.version.loader_version, self.version.neoforge.combined
+                )
+                };
+                let forge_installer = client.get(&forge_installer_url).send().await?;
 
-                self.version.modded_profile = profile_json;
-                self.version.forge.install_profile = install_profile_json;
+                if !forge_installer.status().is_success() {
+                    return Err(Box::from(LauncherError(
+                        "Failed to download installer jar".to_string(),
+                    )));
+                }
+
+                if self.version.forge.enabled {
+                    fs::create_dir_all(&self.version.forge.version_path).await?;
+                } else {
+                    fs::create_dir_all(&self.version.neoforge.version_path).await?;
+                }
+
+                fs::write(&forge_installer_path, forge_installer.bytes().await?).await?;
+
+                // Legacy versions of Forge are packaged differently, requiring custom extraction logic for the installer profile and JAR.
+                if self.version.forge.legacy {
+                    extract_file(
+                        &forge_installer_path,
+                        "install_profile.json",
+                        &self.version.forge.version_path,
+                    )
+                    .await?;
+                    let install_profile_json = fs::read_to_string(
+                        self.version.forge.version_path.join("install_profile.json"),
+                    )
+                    .await?;
+                    let install_profile_json: serde_json::Value =
+                        serde_json::from_str(&install_profile_json)?;
+
+                    self.version.modded_profile = install_profile_json["versionInfo"].clone();
+
+                    let universal_jar_path = self
+                        .version
+                        .forge
+                        .version_path
+                        .join(&format!("{}.jar", self.version.forge.combined));
+                    extract_file(
+                        &forge_installer_path,
+                        install_profile_json["install"]["filePath"]
+                            .as_str()
+                            .unwrap(),
+                        &universal_jar_path,
+                    )
+                    .await?;
+                } else {
+                    extract_file(
+                        &forge_installer_path,
+                        "data/client.lzma",
+                        &self.game_dir.join("data").join("client.lzma"),
+                    )
+                    .await?;
+
+                    let profile_path = if self.version.forge.enabled {
+                        self.version
+                            .forge
+                            .version_path
+                            .join(format!("{}.json", self.version.forge.combined))
+                    } else {
+                        self.version
+                            .neoforge
+                            .version_path
+                            .join(format!("{}.json", self.version.neoforge.combined))
+                    };
+                    extract_file(&forge_installer_path, "version.json", &profile_path).await?;
+                    let profile_json = fs::read_to_string(&profile_path).await?;
+                    let profile_json: serde_json::Value = serde_json::from_str(&profile_json)?;
+
+                    let install_profile_path =
+                        profile_path.parent().unwrap().join("install_profile.json");
+                    extract_file(
+                        &forge_installer_path,
+                        "install_profile.json",
+                        &install_profile_path,
+                    )
+                    .await?;
+                    let install_profile_json = fs::read_to_string(&install_profile_path).await?;
+                    let install_profile_json: serde_json::Value =
+                        serde_json::from_str(&install_profile_json)?;
+
+                    self.version.modded_profile = profile_json;
+                    self.version.forge.install_profile = install_profile_json;
+                }
+
+                fs::remove_file(&forge_installer_path).await?;
             }
-
-            fs::remove_file(&forge_installer_path).await?;
         }
 
-        if self.version.fabric.enabled || self.version.quilt.enabled {
+        if (self.version.fabric.enabled || self.version.quilt.enabled)
+            && !self.version.modded_profile.is_object()
+        {
             let profile_path = if self.version.fabric.enabled {
                 self.version
                     .fabric
@@ -402,8 +459,13 @@ impl Launcher {
                 )
             };
             let client = super::utils::get_http_client();
-            let profile_json: serde_json::Value =
-                client.get(&profile_url).send().await?.json().await?;
+            let profile_json: serde_json::Value = client
+                .get(&profile_url)
+                .send()
+                .await?
+                .error_for_status()?
+                .json()
+                .await?;
 
             if self.version.fabric.enabled {
                 fs::create_dir_all(&self.version.fabric.version_path).await?;

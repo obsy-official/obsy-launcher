@@ -1,5 +1,11 @@
 import type React from "react";
-import type { Profile, MinecraftVersion, LauncherState } from "@/state";
+import type {
+  Profile,
+  MinecraftVersion,
+  LauncherState,
+  GameInstance,
+  ModDownload,
+} from "@/state";
 
 export type AddonCategory =
   "utility" | "integration" | "customization" | "performance";
@@ -103,11 +109,14 @@ export type AddonSlotName =
   | "dashboard.side"
   | "settings.tabs"
   | "game.launch-controls"
-  | "version.footer";
+  | "version.footer"
+  | "instance.mods";
 
 export interface SlotComponentProps {
   api: AddonApi;
   addonId: string;
+  instance?: GameInstance;
+  installMod?: (file: ModDownload) => Promise<void>;
 }
 
 export interface SlotItem {

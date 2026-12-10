@@ -1,8 +1,10 @@
 use super::utils::get_os;
 use super::utils::{extract_all, try_download_file};
+use super::version::InternalVersion;
 use super::Launcher;
 use super::{events, forge};
 use serde_json::Value;
+use std::collections::HashSet;
 use std::error::Error;
 use std::path::Path;
 use tokio::fs;
@@ -188,6 +190,15 @@ pub(crate) async fn sort_natives(
     natives_dir: &std::path::Path,
 ) -> Vec<Value> {
     let mut natives_vec = vec![];
+    let natives_json = natives_dir.join("natives.json");
+    let parsed_natives: Option<serde_json::Value> = if natives_json.exists() {
+        fs::read_to_string(&natives_json)
+            .await
+            .ok()
+            .and_then(|content| serde_json::from_str(&content).ok())
+    } else {
+        None
+    };
 
     for library in natives {
         let library = library.as_object().unwrap();
@@ -225,29 +236,23 @@ pub(crate) async fn sort_natives(
             .replace("linux", "nix"),
         );
 
-        let natives_json = natives_dir.join("natives.json");
-        if natives_json.exists() {
-            let mut all_exist = true;
-
-            if let Ok(content) = fs::read_to_string(&natives_json).await {
-                if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(&content) {
-                    if let Some(extracted) = parsed[name].as_array() {
-                        for native in extracted {
-                            if let Some(native_path_str) = native["path"].as_str() {
-                                if !Path::new(native_path_str).exists() {
-                                    all_exist = false;
-                                    break;
-                                }
-                            } else {
-                                all_exist = false;
-                                break;
-                            }
+        if let Some(parsed) = parsed_natives.as_ref() {
+            if let Some(extracted) = parsed[name].as_array() {
+                let mut all_exist = true;
+                for native in extracted {
+                    if let Some(native_path_str) = native["path"].as_str() {
+                        if !Path::new(native_path_str).exists() {
+                            all_exist = false;
+                            break;
                         }
-
-                        if all_exist && !extracted.is_empty() {
-                            continue;
-                        }
+                    } else {
+                        all_exist = false;
+                        break;
                     }
+                }
+
+                if all_exist && !extracted.is_empty() {
+                    continue;
                 }
             }
         }
@@ -274,42 +279,58 @@ pub(crate) async fn extract_natives(
     }
 
     let natives_json = natives_dir.join("natives.json");
-    let mut natives_json_content = if natives_json.clone().exists() {
-        let natives_json_content = fs::read_to_string(&natives_json).await.unwrap();
+    let mut natives_json_content = if natives_json.exists() {
+        let natives_json_content = fs::read_to_string(&natives_json).await.unwrap_or_default();
         serde_json::from_str(&natives_json_content).unwrap_or_else(|_| serde_json::Map::new())
     } else {
         serde_json::Map::new()
     };
 
-    let client = super::utils::get_http_client();
+    let semaphore = std::sync::Arc::new(tokio::sync::Semaphore::new(16));
+    let current_progress = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let total_natives = natives.len() as u64;
+    let mut tasks = Vec::with_capacity(natives.len());
 
     for library in natives {
-        let name = library["name"].as_str().unwrap();
-        let url = library["url"].as_str().unwrap();
-        let hash = library["hash"].as_str().unwrap();
-        let path = Path::new(library["path"].as_str().unwrap());
+        let name = library["name"].as_str().unwrap().to_string();
+        let url = library["url"].as_str().unwrap().to_string();
+        let hash = library["hash"].as_str().unwrap().to_string();
+        let path = Path::new(library["path"].as_str().unwrap()).to_path_buf();
+        let natives_dir_buf = natives_dir.to_path_buf();
+        let semaphore = semaphore.clone();
+        let current_progress = current_progress.clone();
+        let progress_sender = progress_sender.clone();
 
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent).await?;
-        }
-        try_download_file(&client, url, path, hash, 3).await?;
+        tasks.push(tokio::spawn(async move {
+            let _permit = semaphore.acquire().await.unwrap();
+            if let Some(parent) = path.parent() {
+                fs::create_dir_all(parent).await?;
+            }
+            let client = super::utils::get_http_client();
+            try_download_file(client, &url, &path, &hash, 3).await?;
 
-        let extracted = extract_all(&path, &natives_dir).await?;
+            let extracted = extract_all(&path, &natives_dir_buf).await?;
+            let _ = fs::remove_file(&path).await;
 
-        let _ = fs::remove_file(path).await;
+            let current = current_progress.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+            let _ = progress_sender.send(events::Progress {
+                task: "extracting_natives".to_string(),
+                file: name.clone(),
+                total: total_natives,
+                current,
+            });
 
-        // Minecraft uses a natives.json file to track native libraries for the JVM,
-        // so we must register our extracted native libraries there.
-        natives_json_content.insert(name.to_string(), serde_json::Value::Array(extracted));
-
-        *progress = events::Progress {
-            task: "extracting_natives".to_string(),
-            file: name.to_string(),
-            total: progress.total,
-            current: progress.current + 1,
-        };
-        let _ = progress_sender.send(progress.clone());
+            Ok::<(String, Vec<Value>), Box<dyn Error + Send + Sync>>((name, extracted))
+        }));
     }
+
+    for task in tasks {
+        let (name, extracted) = task.await.unwrap()?;
+        natives_json_content.insert(name, serde_json::Value::Array(extracted));
+    }
+
+    progress.current = current_progress.load(std::sync::atomic::Ordering::Relaxed);
+    progress.total = total_natives;
 
     fs::create_dir_all(natives_dir).await?;
     fs::write(
@@ -327,6 +348,7 @@ pub(crate) fn get_libraries_classpath(
     libraries: &Vec<Value>,
 ) -> Vec<String> {
     let mut classpath = Vec::new();
+    let mut seen = HashSet::new();
 
     for library in libraries {
         let name = match library {
@@ -336,68 +358,76 @@ pub(crate) fn get_libraries_classpath(
         };
 
         let path = game_dir.join("libraries").join(get_lib_path(name));
-        if path.exists()
-            && !classpath.contains(&path.to_str().unwrap().to_string())
-            && allowed_rule(library)
-        {
-            classpath.push(path.to_str().unwrap().to_string());
+        if path.exists() && allowed_rule(library) {
+            let path_str = path.to_str().unwrap().to_string();
+            if seen.insert(path_str.clone()) {
+                classpath.push(path_str);
+            }
         }
     }
 
     classpath
 }
 
-impl Launcher {
-    pub async fn install_libraries(&mut self) -> Result<(), Box<dyn Error + Send + Sync>> {
-        if self.version.profile.is_null() {
-            return Err("Please install a version before installing libraries".into());
-        }
+pub(crate) async fn install_libraries_inner(
+    game_dir: &std::path::PathBuf,
+    java_executable: &std::path::PathBuf,
+    version: &InternalVersion,
+    progress_sender: broadcast::Sender<events::Progress>,
+) -> Result<events::Progress, Box<dyn Error + Send + Sync>> {
+    if version.profile.is_null() {
+        return Err("Please install a version before installing libraries".into());
+    }
 
-        self.emit_progress("checking_libraries", "", 0, 0);
+    let mut progress = events::Progress {
+        task: "checking_libraries".to_string(),
+        file: String::new(),
+        current: 0,
+        total: 0,
+    };
+    let _ = progress_sender.send(progress.clone());
 
-        let libraries_dir = self.game_dir.join("libraries");
-        let natives_dir = self
-            .game_dir
-            .join("versions")
-            .join(format!("{}-natives", &self.version.id));
+    let libraries_dir = game_dir.join("libraries");
+    let natives_dir = game_dir
+        .join("versions")
+        .join(format!("{}-natives", &version.id));
 
-        let vanilla_libs = sort_libs(
-            &self.version.profile["libraries"].as_array().unwrap(),
+    let vanilla_libs = sort_libs(
+        &version.profile["libraries"].as_array().unwrap(),
+        &libraries_dir,
+        "https://libraries.minecraft.net/",
+    )
+    .await
+    .unwrap();
+    let modded_libs = if version.modded_profile.is_object() {
+        sort_libs(
+            &version.modded_profile["libraries"].as_array().unwrap(),
             &libraries_dir,
-            "https://libraries.minecraft.net/",
+            if version.forge.enabled {
+                "https://maven.creeperhost.net/"
+            } else if version.neoforge.enabled {
+                "https://maven.neoforged.net/releases/"
+            } else if version.fabric.enabled {
+                "https://maven.fabricmc.net/"
+            } else if version.quilt.enabled {
+                "https://maven.quiltmc.org/repository/release/"
+            } else {
+                "https://libraries.minecraft.net/"
+            },
         )
         .await
-        .unwrap();
-        let modded_libs = if self.version.modded_profile.is_object() {
+        .unwrap()
+    } else {
+        vec![]
+    };
+    let post_processing_libs =
+        if (version.forge.enabled && !version.forge.legacy) || version.neoforge.enabled {
             sort_libs(
-                &self.version.modded_profile["libraries"].as_array().unwrap(),
-                &libraries_dir,
-                if self.version.forge.enabled {
-                    "https://maven.creeperhost.net/"
-                } else if self.version.neoforge.enabled {
-                    "https://maven.neoforged.net/releases/"
-                } else if self.version.fabric.enabled {
-                    "https://maven.fabricmc.net/"
-                } else if self.version.quilt.enabled {
-                    "https://maven.quiltmc.org/repository/release/"
-                } else {
-                    "https://libraries.minecraft.net/"
-                },
-            )
-            .await
-            .unwrap()
-        } else {
-            vec![]
-        };
-        let post_processing_libs = if (self.version.forge.enabled && !self.version.forge.legacy)
-            || self.version.neoforge.enabled
-        {
-            sort_libs(
-                &self.version.forge.install_profile["libraries"]
+                &version.forge.install_profile["libraries"]
                     .as_array()
                     .unwrap(),
                 &libraries_dir,
-                if self.version.forge.enabled {
+                if version.forge.enabled {
                     "https://maven.creeperhost.net/"
                 } else {
                     "https://maven.neoforged.net/releases/"
@@ -409,98 +439,87 @@ impl Launcher {
             vec![]
         };
 
-        let mut libs = vanilla_libs.clone();
-        for lib in modded_libs {
-            if !libs.contains(&lib) {
+    let mut libs =
+        Vec::with_capacity(vanilla_libs.len() + modded_libs.len() + post_processing_libs.len());
+    let mut seen_lib_paths = HashSet::new();
+    for lib in vanilla_libs
+        .into_iter()
+        .chain(modded_libs)
+        .chain(post_processing_libs)
+    {
+        if let Some(p) = lib["path"].as_str() {
+            if seen_lib_paths.insert(p.to_string()) {
                 libs.push(lib);
             }
         }
-        for lib in post_processing_libs {
-            if !libs.contains(&lib) {
-                libs.push(lib);
-            }
-        }
+    }
 
-        self.emit_progress("downloading_libraries", "", libs.len() as u64, 0);
+    progress = events::Progress {
+        task: "downloading_libraries".to_string(),
+        file: String::new(),
+        total: libs.len() as u64,
+        current: 0,
+    };
+    let _ = progress_sender.send(progress.clone());
 
-        let mut error = None;
-        self.progress = download_libs(
-            &libs,
-            &mut self.progress.clone(),
-            self.progress_sender.clone(),
+    download_libs(&libs, &mut progress, progress_sender.clone()).await?;
+
+    if (version.forge.enabled && !version.forge.legacy) || version.neoforge.enabled {
+        forge::post_process(
+            game_dir,
+            java_executable,
+            &version.forge.install_profile,
+            progress_sender.clone(),
         )
-        .await
-        .unwrap_or_else(|e| {
-            error = Some(e);
-            self.progress.clone()
-        });
+        .await?;
+    }
 
-        if let Some(e) = error {
-            return Err(e);
-        }
-
-        if (self.version.forge.enabled && !self.version.forge.legacy)
-            || self.version.neoforge.enabled
-        {
-            let mut error = None;
-
-            forge::post_process(
-                &self.game_dir,
-                &self.java_executable,
-                &self.version.forge.install_profile,
-                self.progress_sender.clone(),
-            )
-            .await
-            .unwrap_or_else(|e| {
-                error = Some(e);
-            });
-
-            if let Some(e) = error {
-                return Err(e);
-            }
-        }
-
-        let vanilla_natives = sort_natives(
-            &self.version.profile["libraries"].as_array().unwrap(),
+    let vanilla_natives = sort_natives(
+        &version.profile["libraries"].as_array().unwrap(),
+        &natives_dir,
+    )
+    .await;
+    let modded_natives = if version.modded_profile.is_object() {
+        sort_natives(
+            &version.modded_profile["libraries"].as_array().unwrap(),
             &natives_dir,
         )
-        .await;
-        let modded_natives = if self.version.modded_profile.is_object() {
-            sort_natives(
-                &self.version.modded_profile["libraries"].as_array().unwrap(),
-                &natives_dir,
-            )
-            .await
-        } else {
-            vec![]
-        };
+        .await
+    } else {
+        vec![]
+    };
 
-        let mut natives = vanilla_natives.clone();
-        for native in modded_natives {
-            if !natives.contains(&native) {
+    let mut natives = Vec::with_capacity(vanilla_natives.len() + modded_natives.len());
+    let mut seen_native_names = HashSet::new();
+    for native in vanilla_natives.into_iter().chain(modded_natives) {
+        if let Some(n) = native["name"].as_str() {
+            if seen_native_names.insert(n.to_string()) {
                 natives.push(native);
             }
         }
+    }
 
-        self.emit_progress("checking_natives", "", natives.len() as u64, 0);
+    progress = events::Progress {
+        task: "checking_natives".to_string(),
+        file: String::new(),
+        total: natives.len() as u64,
+        current: 0,
+    };
+    let _ = progress_sender.send(progress.clone());
 
-        let mut error = None;
-        self.progress = extract_natives(
-            &natives,
-            &natives_dir,
-            &mut self.progress.clone(),
+    progress = extract_natives(&natives, &natives_dir, &mut progress, progress_sender).await?;
+    Ok(progress)
+}
+
+impl Launcher {
+    pub async fn install_libraries(&mut self) -> Result<(), Box<dyn Error + Send + Sync>> {
+        self.progress = install_libraries_inner(
+            &self.game_dir,
+            &self.java_executable,
+            &self.version,
             self.progress_sender.clone(),
         )
-        .await
-        .unwrap_or_else(|e| {
-            error = Some(e);
-            self.progress.clone()
-        });
-
-        if let Some(e) = error {
-            return Err(e);
-        }
-
+        .await?;
         Ok(())
     }
 

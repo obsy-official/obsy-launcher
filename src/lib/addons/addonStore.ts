@@ -1,6 +1,10 @@
 import { create } from "zustand";
 import { invoke } from "@tauri-apps/api/core";
-import { fetchRemoteCatalog, getCachedCatalog } from "./catalog";
+import {
+  bundledModrinth,
+  fetchRemoteCatalog,
+  getCachedCatalog,
+} from "./catalog";
 import { addonRegistry } from "./registry";
 import { loadAddonFromDisk, removeAddonStyle } from "./loader";
 import type { AddonManifest, InstalledAddon } from "./types";
@@ -134,14 +138,16 @@ export const useAddonStore = create<AddonStateStore>((set, get) => ({
 
       const loaded = await Promise.all(
         diskAddons.map(async (diskAddon) => {
-          const instance = await loadAddonFromDisk(diskAddon.id);
-          return { diskAddon, instance };
+          const isStored = storedMap.get(diskAddon.id);
+          const enabled = isStored ? isStored.enabled : true;
+          const instance = enabled
+            ? await loadAddonFromDisk(diskAddon.id, diskAddon.hasCss)
+            : null;
+          return { diskAddon, instance, enabled, isStored };
         }),
       );
 
-      for (const { diskAddon, instance } of loaded) {
-        const isStored = storedMap.get(diskAddon.id);
-        const enabled = isStored ? isStored.enabled : true;
+      for (const { diskAddon, instance, enabled, isStored } of loaded) {
         const catalogItem = get().catalog.find((c) => c.id === diskAddon.id);
         const isVerified =
           diskAddon.verified ??
@@ -293,7 +299,7 @@ export const useAddonStore = create<AddonStateStore>((set, get) => ({
         await addonRegistry.deactivateAddon(diskInfo.id);
       }
 
-      const instance = await loadAddonFromDisk(diskInfo.id);
+      const instance = await loadAddonFromDisk(diskInfo.id, diskInfo.hasCss);
 
       const current = get().installedAddons;
       const updated: Record<string, InstalledAddon> = {
@@ -321,7 +327,12 @@ export const useAddonStore = create<AddonStateStore>((set, get) => ({
   installAddon: async (manifest: AddonManifest) => {
     set({ isLoading: true });
     try {
-      if (manifest.downloadUrl) {
+      if (
+        manifest.id === bundledModrinth.id &&
+        manifest.checksum === bundledModrinth.checksum
+      ) {
+        await invoke<AddonDiskInfo>("install_bundled_modrinth_addon");
+      } else if (manifest.downloadUrl) {
         let bytes: number[] | null = null;
         const cacheTag = manifest.checksum || manifest.version;
         const downloadUrl = cacheTag

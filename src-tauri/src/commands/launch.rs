@@ -1,3 +1,4 @@
+use crate::error::{ApiError, ErrorCode};
 use crate::{is_safe_jvm_arg, minecraft, open_launcher, validate_safe_id, AppState};
 use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, Emitter, Manager, State};
@@ -22,7 +23,7 @@ pub async fn launch_game(
     version_id: String,
     state: State<'_, AppState>,
     app: AppHandle,
-) -> Result<(), String> {
+) -> Result<(), ApiError> {
     if state
         .is_game_running
         .compare_exchange(
@@ -33,7 +34,7 @@ pub async fn launch_game(
         )
         .is_err()
     {
-        return Err("Игра уже запускается или запущена".to_string());
+        return Err(ApiError::already_running());
     }
 
     let res = launch_game_inner(profile_id, version_id, &state, app).await;
@@ -50,19 +51,19 @@ async fn launch_game_inner(
     version_id: String,
     state: &State<'_, AppState>,
     app: AppHandle,
-) -> Result<(), String> {
-    validate_safe_id(&version_id)?;
+) -> Result<(), ApiError> {
+    validate_safe_id(&version_id).map_err(|e| ApiError::new(ErrorCode::InvalidInput, e, false))?;
     let (launcher_state, profile) = {
         let l_state = state
             .launcher_state
             .lock()
-            .map_err(|e| e.to_string())?
+            .map_err(|e| ApiError::new(ErrorCode::Storage, e.to_string(), false))?
             .clone();
         let profiles = state.profile_store.load();
         let profile = profiles
             .into_iter()
             .find(|p| p.id == profile_id)
-            .ok_or("Profile not found")?;
+            .ok_or_else(|| ApiError::new(ErrorCode::NotFound, "Profile not found", false))?;
         (l_state, profile)
     };
 
@@ -72,7 +73,7 @@ async fn launch_game_inner(
             "{}".to_string(),
             profile.username.clone(),
             profile.id.clone(),
-            profile.access_token.unwrap_or_default(),
+            profile.access_token.clone().unwrap_or_default(),
         )
     } else {
         open_launcher::auth::OfflineAuth::new(&profile.username)
@@ -81,80 +82,65 @@ async fn launch_game_inner(
     let mc_dir = crate::minecraft::versions::get_minecraft_dir();
     let mc_dir_str = mc_dir
         .to_str()
-        .ok_or("Invalid minecraft dir path")?
+        .ok_or_else(|| ApiError::new(ErrorCode::Storage, "Invalid minecraft dir path", false))?
         .to_string();
 
-    // Resolve base vanilla version and mod loader
-    let (mc_base_version, loader, loader_version) = {
-        let instance_json_path = mc_dir
-            .join("versions")
-            .join(&version_id)
-            .join(format!("{}.json", version_id));
+    let instance = crate::minecraft::instances::read_instance(&mc_dir, &version_id)
+        .map_err(|e| ApiError::new(ErrorCode::NotFound, e, false))?;
+    let loader_version = minecraft::instances::resolve_loader_version(
+        instance.loader.as_deref(),
+        instance.loader_version.as_deref(),
+        &instance.minecraft_version,
+    )
+    .await
+    .map_err(|e| ApiError::new(ErrorCode::Network, e, true))?;
+    let mc_base_version = instance.minecraft_version;
+    let loader = instance.loader;
 
-        let mut base = version_id.clone();
-        let mut ldr = None;
-        let mut ldr_ver = None;
-
-        if instance_json_path.exists() {
-            if let Ok(content) = std::fs::read_to_string(&instance_json_path) {
-                if let Ok(val) = serde_json::from_str::<serde_json::Value>(&content) {
-                    if let Some(inherits) = val.get("inheritsFrom").and_then(|v| v.as_str()) {
-                        base = inherits.to_string();
-                    }
-                    if let Some(l) = val.get("loader").and_then(|v| v.as_str()) {
-                        ldr = Some(l.to_string());
-                    }
-                    if let Some(lv) = val.get("loaderVersion").and_then(|v| v.as_str()) {
-                        ldr_ver = Some(lv.to_string());
-                    }
-                }
-            }
-        }
-
-        if ldr_ver.as_deref() == Some("0.16.10") {
-            ldr_ver = Some("0.19.3".to_string());
-        }
-
-        if base.contains('-') {
-            let parts: Vec<&str> = base.split('-').collect();
-            for part in parts.iter().rev() {
-                if part.starts_with("1.") || part.starts_with("26.") || part.starts_with("25.") {
-                    base = part.to_string();
-                    break;
-                }
-            }
-        }
-
-        if ldr.is_none()
-            && (version_id.contains("fabric")
-                || version_id.contains("optimized")
-                || version_id.contains('-'))
-        {
-            ldr = Some("fabric".to_string());
-            ldr_ver = Some("0.19.3".to_string());
-        }
-
-        (base, ldr, ldr_ver)
+    let version_jar_exists = mc_dir
+        .join("versions")
+        .join(&mc_base_version)
+        .join(format!("{mc_base_version}.jar"))
+        .exists();
+    let required_bytes: u64 = if version_jar_exists {
+        128 * 1024 * 1024
+    } else {
+        512 * 1024 * 1024
     };
+    let mc_dir_disk = mc_dir.clone();
+    tokio::task::spawn_blocking(move || {
+        crate::minecraft::disk::ensure_disk_space(&mc_dir_disk, required_bytes)
+    })
+    .await
+    .map_err(|e| ApiError::new(ErrorCode::Internal, e.to_string(), false))??;
 
     let java_path = if let Some(path) = &launcher_state.java_path {
         if path.trim().is_empty() {
-            crate::minecraft::java::download_java_if_needed(&mc_base_version, &app).await?
+            crate::minecraft::java::download_java_if_needed(&mc_base_version, &app)
+                .await
+                .map_err(|e| ApiError::new(ErrorCode::Java, e, true))?
         } else {
-            let mut is_ok = false;
-            if let Ok(out) = std::process::Command::new(path).arg("-version").output() {
-                if out.status.success() {
-                    is_ok = true;
-                }
-            }
+            let check_path = path.clone();
+            let is_ok = tokio::task::spawn_blocking(move || {
+                std::process::Command::new(&check_path)
+                    .arg("-version")
+                    .output()
+                    .is_ok_and(|out| out.status.success())
+            })
+            .await
+            .unwrap_or(false);
             if is_ok {
                 path.clone()
             } else {
-                crate::minecraft::java::download_java_if_needed(&mc_base_version, &app).await?
+                crate::minecraft::java::download_java_if_needed(&mc_base_version, &app)
+                    .await
+                    .map_err(|e| ApiError::new(ErrorCode::Java, e, true))?
             }
         }
     } else {
-        crate::minecraft::java::download_java_if_needed(&mc_base_version, &app).await?
+        crate::minecraft::java::download_java_if_needed(&mc_base_version, &app)
+            .await
+            .map_err(|e| ApiError::new(ErrorCode::Java, e, true))?
     };
 
     let mut launcher = open_launcher::Launcher::new(
@@ -179,6 +165,7 @@ async fn launch_game_inner(
     launcher.set_execution_directory(iso_dir);
 
     launcher.auth(auth);
+    launcher.fullscreen(launcher_state.fullscreen);
     launcher.custom_resolution(
         launcher_state.screen_width as i32,
         launcher_state.screen_height as i32,
@@ -225,22 +212,31 @@ async fn launch_game_inner(
             .checked_sub(std::time::Duration::from_millis(200))
             .unwrap_or_else(std::time::Instant::now);
         let mut last_status = String::new();
+        let mut assets_pct = 0.0_f32;
+        let mut libs_pct = 0.0_f32;
+        let mut natives_pct = 0.0_f32;
 
         while let Ok(prog) = progress.recv().await {
             let percentage = if prog.total > 0 {
-                prog.current as f32 / prog.total as f32
+                (prog.current as f32 / prog.total as f32).clamp(0.0, 1.0)
             } else {
                 0.0
             };
 
-            let (base, scale) = match prog.task.as_str() {
-                "checking_assets" | "downloading_assets" => (0.3, 0.3),
-                "checking_libraries" | "downloading_libraries" | "post_processing" => (0.6, 0.3),
-                "checking_natives" | "extracting_natives" => (0.9, 0.1),
-                _ => (0.0, 1.0),
-            };
+            match prog.task.as_str() {
+                "checking_assets" | "downloading_assets" => {
+                    assets_pct = assets_pct.max(percentage);
+                }
+                "checking_libraries" | "downloading_libraries" | "post_processing" => {
+                    libs_pct = libs_pct.max(percentage);
+                }
+                "checking_natives" | "extracting_natives" => {
+                    natives_pct = natives_pct.max(percentage);
+                }
+                _ => {}
+            }
 
-            let global_percentage = base + scale * percentage;
+            let global_percentage = 0.15 + 0.40 * assets_pct + 0.35 * libs_pct + 0.10 * natives_pct;
 
             let now = std::time::Instant::now();
             let is_finished = prog.total > 0 && prog.current >= prog.total;
@@ -286,32 +282,21 @@ async fn launch_game_inner(
     launcher
         .install_version()
         .await
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| ApiError::new(ErrorCode::Network, e.to_string(), true))?;
 
     app.emit(
         "launch-progress",
         LaunchProgressPayload {
             status: "installing_assets".to_string(),
-            progress: 0.3,
-            detail: None,
-        },
-    )
-    .map_err(|e| e.to_string())?;
-    launcher.install_assets().await.map_err(|e| e.to_string())?;
-
-    app.emit(
-        "launch-progress",
-        LaunchProgressPayload {
-            status: "installing_libraries".to_string(),
-            progress: 0.6,
+            progress: 0.15,
             detail: None,
         },
     )
     .map_err(|e| e.to_string())?;
     launcher
-        .install_libraries()
+        .install_assets_and_libraries()
         .await
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| ApiError::new(ErrorCode::Network, e.to_string(), true))?;
 
     app.emit(
         "launch-progress",
@@ -324,8 +309,6 @@ async fn launch_game_inner(
     .map_err(|e| e.to_string())?;
 
     let mut command = launcher.command().map_err(|e| e.to_string())?;
-
-    println!("[LAUNCH] {:?}", command);
 
     command.stdout(std::process::Stdio::piped());
     command.stderr(std::process::Stdio::piped());
@@ -406,8 +389,14 @@ async fn launch_game_inner(
         let duration_secs = start_time.elapsed().as_secs();
 
         // Record playtime
-        let mut store = minecraft::playtime::PlaytimeStore::load(&app_clone_wait);
-        store.add_session(&version_id_clone, duration_secs, &app_clone_wait);
+        if let Some(app_state) = app_clone_wait.try_state::<AppState>() {
+            if let Ok(mut store) = app_state.playtime_store.lock() {
+                store.add_session(&version_id_clone, duration_secs, &app_clone_wait);
+            }
+        } else {
+            let mut store = minecraft::playtime::PlaytimeStore::load(&app_clone_wait);
+            store.add_session(&version_id_clone, duration_secs, &app_clone_wait);
+        }
 
         // Analyze potential crash
         let logs_combined = session_logs

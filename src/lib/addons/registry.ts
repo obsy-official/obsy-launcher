@@ -423,6 +423,7 @@ class AddonRegistry {
     try {
       await addon.activate(api);
       this.activeAddons.set(addonId, { addon, api });
+      this.notify();
       api.logger.info(`Activated v${addon.manifest.version}`);
     } catch (err) {
       console.error(`Failed to activate addon ${addonId}:`, err);

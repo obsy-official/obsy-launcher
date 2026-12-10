@@ -8,6 +8,7 @@ use std::{
 use tokio::{fs, sync::broadcast};
 
 pub mod auth;
+pub mod throttle;
 pub mod version;
 
 mod assets;
@@ -267,6 +268,25 @@ impl Launcher {
             progress_sender,
             progress_receiver,
         }
+    }
+
+    pub async fn install_assets_and_libraries(
+        &mut self,
+    ) -> Result<(), Box<dyn Error + Send + Sync>> {
+        self.fix_log4j_vulnerability().await?;
+        let assets_fut = assets::install_assets_inner(
+            &self.game_dir,
+            &self.version.profile,
+            self.progress_sender.clone(),
+        );
+        let libs_fut = libraries::install_libraries_inner(
+            &self.game_dir,
+            &self.java_executable,
+            &self.version,
+            self.progress_sender.clone(),
+        );
+        tokio::try_join!(assets_fut, libs_fut)?;
+        Ok(())
     }
 
     pub fn set_execution_directory(&mut self, dir: PathBuf) {
@@ -609,12 +629,16 @@ impl Launcher {
         fields.insert("auth_xuid".to_string(), "0".to_string());
 
         // Replace fields
-        let mut final_args = vec![];
+        let mut final_args = Vec::with_capacity(args.len());
 
-        for arg in args {
-            let mut arg = arg.clone();
-            for (key, value) in &fields {
-                arg = arg.replace(&format!("${{{}}}", key), value.as_str());
+        for mut arg in args {
+            if arg.contains("${") {
+                for (key, value) in &fields {
+                    let placeholder = format!("${{{}}}", key);
+                    if arg.contains(&placeholder) {
+                        arg = arg.replace(&placeholder, value.as_str());
+                    }
+                }
             }
             final_args.push(arg);
         }

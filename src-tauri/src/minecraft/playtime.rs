@@ -69,6 +69,20 @@ impl PlaytimeStore {
 
         let _ = self.save(app_handle);
     }
+
+    pub fn to_summary(&self) -> PlaytimeSummary {
+        let mut formatted_versions = HashMap::new();
+        for (ver, secs) in &self.versions {
+            formatted_versions.insert(ver.clone(), format_duration(*secs));
+        }
+
+        PlaytimeSummary {
+            total_seconds: self.total_seconds,
+            formatted_total: format_duration(self.total_seconds),
+            versions: self.versions.clone(),
+            formatted_versions,
+        }
+    }
 }
 
 pub fn format_duration(seconds: u64) -> String {

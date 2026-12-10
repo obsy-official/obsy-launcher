@@ -40,14 +40,14 @@
   {
     "id": "modrinth-browser",
     "name": "Modrinth Explorer",
-    "version": "2.8.3",
+    "version": "2.9.0",
     "description": "Каталог модов, ресурспаков и шейдеров от Modrinth с быстрой установкой в один клик.",
     "author": "Obsy Team",
     "category": "utility",
     "permissions": ["fs:instances", "ui:slots", "network:fetch"],
     "tags": ["mods", "modrinth", "shaders", "resourcepacks"],
-    "sizeBytes": 7791,
-    "checksum": "162975efb0e20e13d2126058af2fa36fc7f7b42f15c37d001d326bac175f205a",
+    "sizeBytes": 9590,
+    "checksum": "efea183e64897a8642245dc4cd7196f9d8e1bf13766639d2390f40b5d875b06a",
     "downloadUrl": "https://raw.githubusercontent.com/obsy-official/obsy-launcher/main/addons/dist/modrinth-browser.zip"
   },
   {

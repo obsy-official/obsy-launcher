@@ -3,9 +3,10 @@ use tauri::{AppHandle, State};
 
 #[tauri::command]
 pub fn get_playtime_summary(
-    app: AppHandle,
+    state: State<'_, AppState>,
 ) -> Result<minecraft::playtime::PlaytimeSummary, String> {
-    Ok(minecraft::playtime::get_summary(&app))
+    let lock = state.playtime_store.lock().map_err(|e| e.to_string())?;
+    Ok(lock.to_summary())
 }
 
 #[tauri::command]

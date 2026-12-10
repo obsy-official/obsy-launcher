@@ -11,7 +11,6 @@ export interface MsaDeviceCode {
 }
 
 export function useMsaAuth(onSuccess?: (profile: Profile) => void) {
-  const { fetchProfiles, selectProfile } = useLauncherStore();
   const [msaData, setMsaData] = useState<MsaDeviceCode | null>(null);
   const [isPolling, setIsPolling] = useState(false);
   const [error, setError] = useState<string>("");
@@ -29,6 +28,7 @@ export function useMsaAuth(onSuccess?: (profile: Profile) => void) {
         interval: data.interval,
       });
 
+      const { fetchProfiles, selectProfile } = useLauncherStore.getState();
       await fetchProfiles();
       if (newProfile?.id) {
         await selectProfile(newProfile.id);

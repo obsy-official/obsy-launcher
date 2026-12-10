@@ -1,7 +1,7 @@
-import React from "react";
+import { useState } from "react";
+import { invoke } from "@tauri-apps/api/core";
 import { FolderOpen, Trash2 } from "lucide-react";
 import { useTranslation } from "react-i18next";
-import { m } from "framer-motion";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -13,72 +13,131 @@ import {
   DialogTitle,
   DialogTrigger,
 } from "@/components/ui/dialog";
-import { useLauncherStore } from "@/state";
+import { useLauncherStore, type GameInstance } from "@/state";
 
-export interface InstanceControlsProps {
-  versionId: string;
+interface InstanceActionProps {
+  instance: GameInstance;
+  busy: boolean;
+  onDeleted: () => void;
 }
 
-export const InstanceControls: React.FC<InstanceControlsProps> = ({
-  versionId,
-}) => {
+export function DeleteInstanceButton({
+  instance,
+  busy,
+  onDeleted,
+  className,
+}: InstanceActionProps & { className?: string }) {
   const { t } = useTranslation();
-  const { openVersionFolder, deleteInstance } = useLauncherStore();
+  const [open, setOpen] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  async function remove() {
+    setDeleting(true);
+    setError(null);
+    try {
+      await invoke("delete_instance", { versionId: instance.id });
+      void useLauncherStore.getState().fetchState();
+      setOpen(false);
+      onDeleted();
+    } catch (error) {
+      setError(String(error));
+    } finally {
+      setDeleting(false);
+    }
+  }
 
   return (
-    <m.div
-      initial={{ opacity: 0, scale: 0.8 }}
-      animate={{ opacity: 1, scale: 1 }}
-      exit={{ opacity: 0, scale: 0.8 }}
-      transition={{ type: "spring", stiffness: 500, damping: 30 }}
-      className="flex gap-2"
+    <Dialog
+      open={open}
+      onOpenChange={(value) => {
+        if (deleting) return;
+        setError(null);
+        setOpen(value);
+      }}
     >
-      <m.div whileHover={{ scale: 1.05 }} whileTap={{ scale: 0.95 }}>
-        <Button
-          variant="outline"
-          size="icon"
-          onClick={() => openVersionFolder(versionId)}
-          title={t("version.openFolder")}
-          className="hover:bg-primary/10 hover:text-primary transition-colors"
-        >
-          <FolderOpen className="h-4 w-4" />
-        </Button>
-      </m.div>
-      <Dialog>
-        <DialogTrigger
-          render={
-            <Button
-              variant="destructive"
-              size="icon"
-              title={t("version.deleteInstance")}
-              className="hover:bg-destructive/90 transition-colors hover:shadow-md"
-            />
-          }
-        >
-          <Trash2 className="h-4 w-4" />
-        </DialogTrigger>
-        <DialogContent>
-          <DialogHeader>
-            <DialogTitle>{t("version.deleteInstance")}</DialogTitle>
-            <DialogDescription>{t("version.confirmDelete")}</DialogDescription>
-          </DialogHeader>
-          <DialogFooter>
-            <DialogClose render={<Button variant="outline" />}>
-              {t("common.cancel")}
-            </DialogClose>
-            <DialogClose
-              render={
-                <Button
-                  variant="destructive"
-                  onClick={() => deleteInstance(versionId)}
-                />
-              }
-            >
-              {t("version.delete")}
-            </DialogClose>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
-    </m.div>
+      <DialogTrigger
+        render={
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon"
+            disabled={busy}
+            className={className}
+            aria-label={t("instances.deleteNamed", { name: instance.name })}
+            title={t("version.deleteInstance")}
+          />
+        }
+      >
+        <Trash2 aria-hidden="true" />
+      </DialogTrigger>
+      <DialogContent>
+        <DialogHeader>
+          <DialogTitle>{t("version.deleteInstance")}</DialogTitle>
+          <DialogDescription>
+            {t("instances.confirmDelete", { name: instance.name })}
+          </DialogDescription>
+        </DialogHeader>
+        {error && (
+          <p role="alert" className="text-sm break-words">
+            {error}
+          </p>
+        )}
+        <DialogFooter>
+          <DialogClose
+            render={<Button variant="outline" disabled={deleting} />}
+          >
+            {t("common.cancel")}
+          </DialogClose>
+          <Button
+            type="button"
+            variant="destructive"
+            disabled={busy || deleting}
+            onClick={() => void remove()}
+          >
+            {t("version.delete")}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
   );
-};
+}
+
+export function InstanceControls({
+  instance,
+  busy,
+  onDeleted,
+}: InstanceActionProps) {
+  const { t } = useTranslation();
+  const [folderError, setFolderError] = useState<string | null>(null);
+
+  return (
+    <div className="flex items-center gap-2">
+      <Button
+        type="button"
+        variant="outline"
+        size="icon"
+        aria-label={t("version.openFolder")}
+        title={t("version.openFolder")}
+        onClick={() => {
+          setFolderError(null);
+          invoke("open_version_folder", { versionId: instance.id }).catch(
+            (error) => setFolderError(String(error)),
+          );
+        }}
+      >
+        <FolderOpen aria-hidden="true" />
+      </Button>
+      <DeleteInstanceButton
+        instance={instance}
+        busy={busy}
+        onDeleted={onDeleted}
+      />
+      {folderError && (
+        <p role="alert" className="text-sm break-words">
+          {folderError}
+        </p>
+      )}
+    </div>
+  );
+}

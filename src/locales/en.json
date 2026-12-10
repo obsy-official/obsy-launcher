@@ -1,5 +1,31 @@
 {
   "translation": {
+    "instances": {
+      "title": "My instances",
+      "confirmDelete": "Permanently delete “{{name}}” and its local worlds, mods, and settings?",
+      "playtime": "Played {{duration}}",
+      "manage": "Manage instance",
+      "deleteNamed": "Delete {{name}}",
+      "lastPlayed": "Last played {{date}}",
+      "loading": "Loading instances…",
+      "empty": "Your library is empty",
+      "emptyHint": "Create an instance and choose a Minecraft version and mod loader.",
+      "open": "Open",
+      "openNamed": "Open {{name}}",
+      "playNamed": "{{action}} · {{name}}",
+      "mods": "Mods",
+      "refreshMods": "Refresh mod list",
+      "findModrinth": "Find Modrinth add-on",
+      "loadingMods": "Loading mods…",
+      "emptyMods": "No mods installed",
+      "emptyModsHint": "Use a catalog add-on or put mod files in the instance’s mods folder.",
+      "vanillaModsHint": "This instance uses Vanilla. To install mods, create an instance with a mod loader.",
+      "modEnabled": "Enable {{name}}",
+      "modsError": "Could not access mods. {{detail}}",
+      "libraryError": "Could not access the library. {{detail}}",
+      "createError": "Could not create the instance. {{detail}}",
+      "launchError": "Could not launch the game. {{detail}}"
+    },
     "app": {
       "title": "obsy",
       "skinNotFound": "Skin not found"
@@ -11,7 +37,11 @@
       "restarting": "Update installed! Restarting..."
     },
     "console": {
-      "title": "Console Logs",
+      "title": "Console",
+      "close": "Close console",
+      "journal": "Log",
+      "diagnostics": "Crash report",
+      "exitCode": "Exit code {{code}}",
       "empty": "No logs captured yet..."
     },
     "profile": {
@@ -45,7 +75,7 @@
       "installed": "Installed Instances",
       "releases": "Official Releases",
       "snapshots": "Snapshots & Others",
-      "createInstance": "Create Instance",
+      "createInstance": "New instance",
       "createInstanceTitle": "Create New Instance",
       "createInstanceDesc": "Choose Minecraft version and mod loader for isolated gameplay.",
       "instanceName": "Instance Name",
@@ -60,6 +90,7 @@
       "create": "Create"
     },
     "launch": {
+      "blockedByAddon": "An add-on stopped the launch.",
       "play": "Play",
       "download": "Download",
       "starting": "Preparing...",
@@ -76,7 +107,9 @@
       "installing_libraries": "Installing libraries...",
       "launching": "Starting Minecraft...",
       "success": "Success!",
-      "running": "Game is running"
+      "running": "Game is running",
+      "retry": "Retry",
+      "diskSpaceError": "Insufficient disk space: {{requiredMb}} MB required, {{availableMb}} MB available."
     },
     "settings": {
       "title": "Settings",
@@ -94,6 +127,9 @@
       "launchBehaviorKeep": "Keep open",
       "launchBehaviorHide": "Hide to background (track playtime)",
       "launchBehaviorExit": "Exit completely",
+      "downloadSpeedLimit": "Download speed limit (KB/s)",
+      "downloadSpeedLimitHint": "0 for unlimited. Keeps your connection responsive during downloads.",
+      "downloadSpeedUnlimited": "Unlimited",
       "width": "Width",
       "height": "Height",
       "fullscreen": "Fullscreen mode",

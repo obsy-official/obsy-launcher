@@ -1,10 +1,12 @@
 pub mod addons;
 pub mod auth;
 pub mod commands;
+pub mod error;
 pub mod minecraft;
 pub mod msa;
 pub mod open_launcher;
 pub mod state;
+pub mod tray;
 pub mod wardrobe;
 
 use crate::auth::ProfileStore;
@@ -112,8 +114,45 @@ pub struct AppState {
     pub launcher_state: Mutex<LauncherState>,
     pub profile_store: ProfileStore,
     pub wardrobe_store: WardrobeStore,
+    pub playtime_store: Mutex<minecraft::playtime::PlaytimeStore>,
     pub last_crash: Mutex<Option<minecraft::crash::CrashDiag>>,
     pub is_game_running: std::sync::atomic::AtomicBool,
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BootstrapPayload {
+    pub state: LauncherState,
+    pub profiles: Vec<auth::Profile>,
+    pub instances: Vec<minecraft::instances::Instance>,
+    pub startup_time_ms: u64,
+}
+
+#[tauri::command]
+async fn bootstrap_launcher(state: tauri::State<'_, AppState>) -> Result<BootstrapPayload, String> {
+    let launcher_state = state
+        .launcher_state
+        .lock()
+        .map_err(|e| e.to_string())?
+        .clone();
+    let playtime = state
+        .playtime_store
+        .lock()
+        .map_err(|e| e.to_string())?
+        .clone();
+    let profiles = state.profile_store.load();
+    let instances =
+        tokio::task::spawn_blocking(move || commands::instances::collect_instances(&playtime))
+            .await
+            .map_err(|e| e.to_string())??;
+    let startup_time_ms = get_startup_time();
+
+    Ok(BootstrapPayload {
+        state: launcher_state,
+        profiles,
+        instances,
+        startup_time_ms,
+    })
 }
 
 pub fn appimage_env_overrides() -> Vec<(&'static str, Option<std::ffi::OsString>)> {
@@ -217,14 +256,30 @@ pub fn run() {
             minecraft::migration::migrate_legacy_data_if_needed(&mc_dir, Some(handle));
 
             let initial_state = LauncherState::load(handle);
+            open_launcher::throttle::set_limit_kbps(initial_state.download_speed_limit_kbps);
+            let is_russian = initial_state.language == state::Language::Russian;
+            let _ = tray::setup_tray(handle, is_russian);
             let profile_store = ProfileStore::new(handle);
             let wardrobe_store = WardrobeStore::new(handle);
+            let playtime_store = minecraft::playtime::PlaytimeStore::load(handle);
             app.manage(AppState {
                 launcher_state: Mutex::new(initial_state),
                 profile_store,
                 wardrobe_store,
+                playtime_store: Mutex::new(playtime_store),
                 last_crash: Mutex::new(None),
                 is_game_running: std::sync::atomic::AtomicBool::new(false),
+            });
+            let bg_handle = handle.clone();
+            tauri::async_runtime::spawn(async move {
+                let bg_profile_handle = bg_handle.clone();
+                let _ = tauri::async_runtime::spawn_blocking(move || {
+                    if let Some(app_state) = bg_profile_handle.try_state::<AppState>() {
+                        let _ = app_state.profile_store.load();
+                    }
+                })
+                .await;
+                let _ = minecraft::versions::get_mojang_versions().await;
             });
             Ok(())
         })
@@ -252,11 +307,16 @@ pub fn run() {
             commands::instances::open_version_folder,
             commands::instances::delete_instance,
             commands::instances::create_instance,
+            commands::instances::list_instances,
+            commands::instances::list_instance_mods,
+            commands::instances::set_instance_mod_enabled,
+            commands::instances::install_instance_mod,
             commands::instances::download_instance_file,
             commands::instances::read_instance_zip_entry,
             commands::instances::extract_instance_zip_folder,
             commands::instances::delete_instance_file,
             get_startup_time,
+            bootstrap_launcher,
             get_app_memory_usage,
             commands::diagnostics::get_playtime_summary,
             commands::diagnostics::get_last_crash_diagnostics,
@@ -264,6 +324,7 @@ pub fn run() {
             open_external_url,
             addons::get_installed_addons_from_disk,
             addons::read_addon_file,
+            addons::install_bundled_modrinth_addon,
             addons::uninstall_addon_files,
             addons::install_addon_from_archive_bytes,
             addons::download_and_install_addon,

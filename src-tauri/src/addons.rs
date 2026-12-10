@@ -410,6 +410,15 @@ pub fn install_addon_from_archive_bytes(
 }
 
 #[tauri::command]
+pub fn install_bundled_modrinth_addon() -> Result<AddonDiskInfo, String> {
+    let archive = include_bytes!("../../addons/dist/modrinth-browser.zip");
+    install_addon_from_archive_bytes(
+        archive.to_vec(),
+        get_embedded_catalog_checksum("modrinth-browser").map(str::to_owned),
+    )
+}
+
+#[tauri::command]
 pub async fn download_addon_archive_bytes(download_url: String) -> Result<Vec<u8>, String> {
     #[cfg(debug_assertions)]
     {
@@ -434,16 +443,20 @@ pub async fn download_addon_archive_bytes(download_url: String) -> Result<Vec<u8
         }
     }
 
-    let client = reqwest::Client::builder()
-        .user_agent("Obsy-Launcher/AddonDownloader")
-        .build()
-        .map_err(|e| format!("Failed to build HTTP client: {}", e))?;
-
-    let response = client
+    let response = match crate::open_launcher::utils::get_http_client()
         .get(&download_url)
+        .header("User-Agent", "Obsy-Launcher/AddonDownloader")
         .send()
         .await
-        .map_err(|e| format!("Failed to download addon from '{}': {}", download_url, e))?;
+    {
+        Ok(r) => r,
+        Err(e) => {
+            return Err(format!(
+                "Failed to download addon from '{}': {}",
+                download_url, e
+            ))
+        }
+    };
 
     if !response.status().is_success() {
         return Err(format!(
@@ -468,13 +481,9 @@ pub async fn download_and_install_addon(
     expected_checksum: Option<String>,
 ) -> Result<AddonDiskInfo, String> {
     crate::validate_safe_id(&addon_id)?;
-    let client = reqwest::Client::builder()
-        .user_agent("Obsy-Launcher/AddonInstaller")
-        .build()
-        .map_err(|e| format!("Failed to build HTTP client: {}", e))?;
-
-    let response = client
+    let response = crate::open_launcher::utils::get_http_client()
         .get(&download_url)
+        .header("User-Agent", "Obsy-Launcher/AddonInstaller")
         .send()
         .await
         .map_err(|e| format!("Failed to download addon from '{}': {}", download_url, e))?;

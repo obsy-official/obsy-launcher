@@ -1,6 +1,10 @@
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
 use tauri::{AppHandle, Emitter};
+
+static SYSTEM_JAVA_CACHE: OnceLock<Mutex<HashMap<u32, String>>> = OnceLock::new();
 
 pub fn get_required_java_version(mc_version: &str) -> u32 {
     let mc_dir = crate::minecraft::versions::get_minecraft_dir();
@@ -87,7 +91,26 @@ pub async fn download_java_if_needed(mc_version: &str, app: &AppHandle) -> Resul
         }
     }
 
-    if let Some(sys_java) = find_system_java(version) {
+    if let Ok(guard) = SYSTEM_JAVA_CACHE
+        .get_or_init(|| Mutex::new(HashMap::new()))
+        .lock()
+    {
+        if let Some(cached_path) = guard.get(&version) {
+            if cached_path == "java" || cached_path == "java.exe" || Path::new(cached_path).exists()
+            {
+                return Ok(cached_path.clone());
+            }
+        }
+    }
+
+    if let Ok(Some(sys_java)) = tokio::task::spawn_blocking(move || find_system_java(version)).await
+    {
+        if let Ok(mut guard) = SYSTEM_JAVA_CACHE
+            .get_or_init(|| Mutex::new(HashMap::new()))
+            .lock()
+        {
+            guard.insert(version, sys_java.clone());
+        }
         return Ok(sys_java);
     }
 
@@ -132,7 +155,11 @@ pub async fn download_java_if_needed(mc_version: &str, app: &AppHandle) -> Resul
 
     fs::create_dir_all(&jre_dir).map_err(|e| e.to_string())?;
 
-    let response = match reqwest::get(&url).await {
+    let mut response = match crate::open_launcher::utils::get_http_client()
+        .get(&url)
+        .send()
+        .await
+    {
         Ok(r) => r,
         Err(e) => {
             eprintln!("reqwest::get failed: {}", e);
@@ -146,13 +173,11 @@ pub async fn download_java_if_needed(mc_version: &str, app: &AppHandle) -> Resul
         return Err(format!("HTTP Error: {}", status));
     }
 
-    let bytes = match response.bytes().await {
-        Ok(b) => b,
-        Err(e) => {
-            eprintln!("Failed to read bytes: {}", e);
-            return Err(e.to_string());
-        }
-    };
+    let mut bytes = Vec::with_capacity(response.content_length().unwrap_or(0) as usize);
+    while let Some(chunk) = response.chunk().await.map_err(|e| e.to_string())? {
+        crate::open_launcher::throttle::consume(chunk.len()).await;
+        bytes.extend_from_slice(&chunk);
+    }
 
     let _ = app.emit(
         "launch-progress",
@@ -163,36 +188,34 @@ pub async fn download_java_if_needed(mc_version: &str, app: &AppHandle) -> Resul
         },
     );
 
-    if os == "windows" {
-        let reader = std::io::Cursor::new(bytes);
-        let mut archive = match zip::ZipArchive::new(reader) {
-            Ok(a) => a,
-            Err(e) => {
-                eprintln!("ZipArchive::new failed: {}", e);
-                return Err(e.to_string());
-            }
-        };
-        if let Err(e) = archive.extract(&jre_dir) {
-            eprintln!("Zip extraction failed: {}", e);
-            return Err(e.to_string());
+    let jre_dir_extract = jre_dir.clone();
+    tokio::task::spawn_blocking(move || -> Result<(), String> {
+        if os == "windows" {
+            let reader = std::io::Cursor::new(bytes);
+            let mut archive = zip::ZipArchive::new(reader).map_err(|e| e.to_string())?;
+            archive
+                .extract(&jre_dir_extract)
+                .map_err(|e| e.to_string())?;
+        } else {
+            let tar = flate2::read::GzDecoder::new(std::io::Cursor::new(bytes));
+            let mut archive = tar::Archive::new(tar);
+            archive
+                .unpack(&jre_dir_extract)
+                .map_err(|e| e.to_string())?;
         }
-    } else {
-        let tar = flate2::read::GzDecoder::new(std::io::Cursor::new(bytes));
-        let mut archive = tar::Archive::new(tar);
-        if let Err(e) = archive.unpack(&jre_dir) {
-            eprintln!("Tar extraction failed: {}", e);
-            return Err(e.to_string());
-        }
+        Ok(())
+    })
+    .await
+    .map_err(|e| e.to_string())??;
 
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            if let Some(java_path) = find_extracted_java(&jre_dir) {
-                if let Ok(metadata) = fs::metadata(&java_path) {
-                    let mut perms = metadata.permissions();
-                    perms.set_mode(0o755);
-                    let _ = fs::set_permissions(&java_path, perms);
-                }
+    #[cfg(unix)]
+    if os != "windows" {
+        use std::os::unix::fs::PermissionsExt;
+        if let Some(java_path) = find_extracted_java(&jre_dir) {
+            if let Ok(metadata) = fs::metadata(&java_path) {
+                let mut perms = metadata.permissions();
+                perms.set_mode(0o755);
+                let _ = fs::set_permissions(&java_path, perms);
             }
         }
     }

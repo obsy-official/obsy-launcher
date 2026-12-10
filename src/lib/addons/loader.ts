@@ -4,6 +4,7 @@ import type { ObsyAddon } from "./types";
 
 export async function loadAddonFromDisk(
   addonId: string,
+  hasCss = true,
 ): Promise<ObsyAddon | null> {
   try {
     const jsCode = await invoke<string>("read_addon_file", {
@@ -18,17 +19,19 @@ export async function loadAddonFromDisk(
       return null;
     }
 
-    try {
-      const cssCode = await invoke<string>("read_addon_file", {
-        addonId,
-        fileName: "style.css",
-      });
+    if (hasCss) {
+      try {
+        const cssCode = await invoke<string>("read_addon_file", {
+          addonId,
+          fileName: "style.css",
+        });
 
-      if (cssCode) {
-        injectAddonStyle(addonId, cssCode);
+        if (cssCode) {
+          injectAddonStyle(addonId, cssCode);
+        }
+      } catch {
+        // CSS is optional for addons without custom styles
       }
-    } catch {
-      // CSS is optional for addons without custom styles
     }
 
     try {

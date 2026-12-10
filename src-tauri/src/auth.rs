@@ -3,7 +3,11 @@ use magic_crypt::{new_magic_crypt, MagicCryptTrait};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
 use uuid::Uuid;
+use zeroize::{Zeroize, Zeroizing};
+
+static CACHED_KEY: OnceLock<String> = OnceLock::new();
 
 fn read_file_key(store_path: &Path) -> Option<String> {
     let key_path = store_path.with_file_name("profiles.key");
@@ -31,34 +35,38 @@ fn write_file_key(store_path: &Path, key: &str) {
 }
 
 fn get_encryption_key(store_path: &Path) -> String {
-    let file_key = read_file_key(store_path);
+    CACHED_KEY
+        .get_or_init(|| {
+            let file_key = read_file_key(store_path);
 
-    if let Ok(entry) = Entry::new("obsy-launcher", "profile-encryption-key") {
-        if let Ok(password) = entry.get_password() {
-            return password;
-        }
-        if let Some(existing) = file_key {
-            let _ = entry.set_password(&existing);
-            return existing;
-        }
-        let key = Uuid::new_v4().to_string() + &Uuid::new_v4().to_string();
-        if entry.set_password(&key).is_ok() {
-            return key;
-        }
-    }
+            if let Ok(entry) = Entry::new("obsy-launcher", "profile-encryption-key") {
+                if let Ok(password) = entry.get_password() {
+                    return password;
+                }
+                if let Some(existing) = file_key {
+                    let _ = entry.set_password(&existing);
+                    return existing;
+                }
+                let key = Uuid::new_v4().to_string() + &Uuid::new_v4().to_string();
+                if entry.set_password(&key).is_ok() {
+                    return key;
+                }
+            }
 
-    if let Some(existing) = file_key {
-        return existing;
-    }
+            if let Some(existing) = file_key {
+                return existing;
+            }
 
-    let key = Uuid::new_v4().to_string() + &Uuid::new_v4().to_string();
-    write_file_key(store_path, &key);
-    key
+            let key = Uuid::new_v4().to_string() + &Uuid::new_v4().to_string();
+            write_file_key(store_path, &key);
+            key
+        })
+        .clone()
 }
 
 fn try_decrypt_profiles(contents: &str, key: &str) -> Option<Vec<Profile>> {
     let mc = new_magic_crypt!(key, 256);
-    let decrypted = mc.decrypt_base64_to_string(contents).ok()?;
+    let decrypted = Zeroizing::new(mc.decrypt_base64_to_string(contents).ok()?);
     serde_json::from_str(&decrypted).ok()
 }
 
@@ -85,6 +93,17 @@ pub struct Profile {
     pub refresh_token: Option<String>,
 }
 
+impl Drop for Profile {
+    fn drop(&mut self) {
+        if let Some(token) = &mut self.access_token {
+            token.zeroize();
+        }
+        if let Some(token) = &mut self.refresh_token {
+            token.zeroize();
+        }
+    }
+}
+
 impl Profile {
     pub fn new_offline(username: String) -> Self {
         let id = Uuid::new_v3(
@@ -109,29 +128,39 @@ impl Profile {
 
 pub struct ProfileStore {
     path: PathBuf,
+    cache: Mutex<Option<Vec<Profile>>>,
 }
 
 impl ProfileStore {
     pub fn new(_app_handle: &tauri::AppHandle) -> Self {
         let path = crate::minecraft::versions::get_minecraft_dir().join("profiles.json");
-        Self { path }
+        Self {
+            path,
+            cache: Mutex::new(None),
+        }
     }
 
     pub fn load(&self) -> Vec<Profile> {
+        if let Ok(guard) = self.cache.lock() {
+            if let Some(cached) = guard.as_ref() {
+                return cached.clone();
+            }
+        }
+
+        let mut loaded = vec![];
         if self.path.exists() {
             if let Ok(contents) = fs::read_to_string(&self.path) {
                 let primary_key = get_encryption_key(&self.path);
                 if let Some(profiles) = try_decrypt_profiles(&contents, &primary_key) {
-                    return profiles;
-                }
-                if let Some(file_key) = read_file_key(&self.path) {
+                    loaded = profiles;
+                } else if let Some(file_key) = read_file_key(&self.path) {
                     if file_key != primary_key {
                         if let Some(profiles) = try_decrypt_profiles(&contents, &file_key) {
-                            return profiles;
+                            loaded = profiles;
                         }
                     }
                 }
-                if !contents.trim().is_empty() {
+                if loaded.is_empty() && !contents.trim().is_empty() {
                     let backup_path = self.path.with_file_name("profiles.json.bak");
                     if !backup_path.exists() {
                         let _ = fs::copy(&self.path, &backup_path);
@@ -139,18 +168,23 @@ impl ProfileStore {
                 }
             }
         }
-        vec![]
+
+        if let Ok(mut guard) = self.cache.lock() {
+            *guard = Some(loaded.clone());
+        }
+        loaded
     }
 
     pub fn save(&self, profiles: &[Profile]) -> Result<(), String> {
         if let Some(parent) = self.path.parent() {
             fs::create_dir_all(parent).map_err(|e| e.to_string())?;
         }
-        let json_contents = serde_json::to_string_pretty(profiles).map_err(|e| e.to_string())?;
+        let json_contents =
+            Zeroizing::new(serde_json::to_string_pretty(profiles).map_err(|e| e.to_string())?);
 
         let key = get_encryption_key(&self.path);
         let mc = new_magic_crypt!(key, 256);
-        let encrypted = mc.encrypt_str_to_base64(json_contents);
+        let encrypted = mc.encrypt_str_to_base64(&*json_contents);
 
         fs::write(&self.path, encrypted).map_err(|e| e.to_string())?;
         #[cfg(unix)]
@@ -162,6 +196,40 @@ impl ProfileStore {
                 let _ = fs::set_permissions(&self.path, perms);
             }
         }
+        if let Ok(mut guard) = self.cache.lock() {
+            *guard = Some(profiles.to_vec());
+        }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn profile_store_caches_and_updates_on_save() {
+        let dir = std::env::temp_dir().join(format!("obsy_auth_test_{}", Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("profiles.json");
+        let store = ProfileStore {
+            path: path.clone(),
+            cache: Mutex::new(None),
+        };
+
+        assert!(store.load().is_empty());
+
+        let first = vec![Profile::new_offline("Steve".to_string())];
+        store.save(&first).unwrap();
+        assert_eq!(store.load(), first);
+
+        let _ = fs::remove_file(&path);
+        assert_eq!(store.load(), first);
+
+        let second = vec![Profile::new_offline("Alex".to_string())];
+        store.save(&second).unwrap();
+        assert_eq!(store.load(), second);
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

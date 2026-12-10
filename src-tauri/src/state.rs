@@ -1,6 +1,18 @@
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::PathBuf;
+use std::sync::OnceLock;
+
+static TOTAL_MEMORY_MB: OnceLock<u64> = OnceLock::new();
+
+fn get_total_memory_mb() -> u64 {
+    *TOTAL_MEMORY_MB.get_or_init(|| {
+        let sys = sysinfo::System::new_with_specifics(
+            sysinfo::RefreshKind::nothing().with_memory(sysinfo::MemoryRefreshKind::everything()),
+        );
+        sys.total_memory() / 1024 / 1024
+    })
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
@@ -28,7 +40,7 @@ impl Default for Theme {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct LauncherState {
     pub scale: i32,
@@ -46,6 +58,8 @@ pub struct LauncherState {
     pub close_after_launch: bool,
     #[serde(default)]
     pub launch_behavior: Option<String>,
+    #[serde(default)]
+    pub download_speed_limit_kbps: u32,
 
     pub release_filter: bool,
     pub modded_filter: bool,
@@ -71,6 +85,7 @@ impl Default for LauncherState {
             java_path: None,
             close_after_launch: false,
             launch_behavior: None,
+            download_speed_limit_kbps: 0,
             release_filter: true,
             modded_filter: true,
             snapshot_filter: false,
@@ -100,12 +115,9 @@ impl LauncherState {
     pub fn normalize(&mut self) {
         self.scale = self.scale.max(1);
         self.memory_amount = self.memory_amount.clamp(512, 65536);
+        self.download_speed_limit_kbps = self.download_speed_limit_kbps.min(1_000_000);
         if self.auto_memory {
-            let sys = sysinfo::System::new_with_specifics(
-                sysinfo::RefreshKind::nothing()
-                    .with_memory(sysinfo::MemoryRefreshKind::everything()),
-            );
-            let total_mb = sys.total_memory() / 1024 / 1024;
+            let total_mb = get_total_memory_mb();
             let half_ram = (total_mb / 2) as i32;
             self.memory_amount = half_ram.clamp(2048, 8192);
         }
@@ -123,7 +135,8 @@ impl LauncherState {
 
     pub fn load(app_handle: &tauri::AppHandle) -> Self {
         let path = Self::get_path(app_handle);
-        let mut state = if path.exists() {
+        let existed = path.exists();
+        let mut state = if existed {
             match fs::read_to_string(&path) {
                 Ok(contents) => serde_json::from_str(&contents).unwrap_or_default(),
                 Err(_) => Self::default(),
@@ -131,8 +144,11 @@ impl LauncherState {
         } else {
             Self::default()
         };
+        let before = state.clone();
         state.normalize();
-        let _ = state.save(app_handle);
+        if !existed || before != state {
+            let _ = state.save(app_handle);
+        }
         state
     }
 

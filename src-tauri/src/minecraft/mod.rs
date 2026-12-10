@@ -1,7 +1,10 @@
 pub mod crash;
 pub mod dedup;
+pub mod disk;
+pub mod instances;
 pub mod java;
 pub mod migration;
+pub mod mod_icons;
 pub mod models;
 pub mod playtime;
 pub mod versions;

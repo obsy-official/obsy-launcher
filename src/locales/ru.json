@@ -1,5 +1,31 @@
 {
   "translation": {
+    "instances": {
+      "title": "Мои сборки",
+      "confirmDelete": "Удалить сборку «{{name}}» вместе с её мирами, модами и настройками без возможности восстановления?",
+      "playtime": "Наиграно: {{duration}}",
+      "manage": "Управление сборкой",
+      "deleteNamed": "Удалить сборку «{{name}}»",
+      "lastPlayed": "Последний запуск · {{date}}",
+      "loading": "Загрузка сборок…",
+      "empty": "В библиотеке пока нет сборок",
+      "emptyHint": "Создайте сборку и выберите версию Minecraft и загрузчик модов.",
+      "open": "Открыть",
+      "openNamed": "Открыть сборку «{{name}}»",
+      "playNamed": "{{action}} · {{name}}",
+      "mods": "Моды",
+      "refreshMods": "Обновить список модов",
+      "findModrinth": "Найти аддон Modrinth",
+      "loadingMods": "Загрузка модов…",
+      "emptyMods": "Моды пока не установлены",
+      "emptyModsHint": "Откройте каталог аддона или положите файлы модов в папку mods этой сборки.",
+      "vanillaModsHint": "Эта сборка использует Vanilla. Для установки модов создайте сборку с загрузчиком модов.",
+      "modEnabled": "Включить {{name}}",
+      "modsError": "Не удалось получить доступ к модам. {{detail}}",
+      "libraryError": "Не удалось получить доступ к библиотеке. {{detail}}",
+      "createError": "Не удалось создать сборку. {{detail}}",
+      "launchError": "Не удалось запустить игру. {{detail}}"
+    },
     "app": {
       "title": "obsy",
       "skinNotFound": "Скин не найден"
@@ -11,7 +37,11 @@
       "restarting": "Обновление установлено! Перезапуск..."
     },
     "console": {
-      "title": "Логи консоли",
+      "title": "Консоль",
+      "close": "Закрыть консоль",
+      "journal": "Журнал",
+      "diagnostics": "Диагностика сбоя",
+      "exitCode": "Код выхода {{code}}",
       "empty": "Логи пока не записаны..."
     },
     "profile": {
@@ -60,6 +90,7 @@
       "create": "Создать"
     },
     "launch": {
+      "blockedByAddon": "Запуск остановлен аддоном.",
       "play": "Играть",
       "download": "Скачать",
       "starting": "Подготовка...",
@@ -76,7 +107,9 @@
       "installing_libraries": "Установка библиотек...",
       "launching": "Запуск Minecraft...",
       "success": "Успешно!",
-      "running": "Игра запущена"
+      "running": "Игра запущена",
+      "retry": "Повторить",
+      "diskSpaceError": "Недостаточно места на диске: требуется {{requiredMb}} МБ, доступно {{availableMb}} МБ."
     },
     "settings": {
       "title": "Настройки",
@@ -94,6 +127,9 @@
       "launchBehaviorKeep": "Оставлять открытым",
       "launchBehaviorHide": "Сворачивать в фон (учёт времени)",
       "launchBehaviorExit": "Полностью закрывать",
+      "downloadSpeedLimit": "Лимит скорости загрузки (КБ/с)",
+      "downloadSpeedLimitHint": "0 — без ограничений. Помогает не забивать канал при скачивании ресурсов.",
+      "downloadSpeedUnlimited": "Без лимита",
       "width": "Ширина",
       "height": "Высота",
       "fullscreen": "Полноэкранный режим",

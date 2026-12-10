@@ -44,15 +44,32 @@ pub(crate) async fn try_download_file(
     hash: &str,
     retries: u32,
 ) -> Result<(), Box<dyn Error + Send + Sync>> {
+    use tokio::io::AsyncWriteExt;
+
     let url = url.replace(std::path::MAIN_SEPARATOR_STR, "/");
     let url = url.as_str();
 
-    let response = client.get(url).send().await?;
-    let data = response.bytes().await?;
+    let mut response = client.get(url).send().await?;
+    let mut hasher = (hash.len() == 40).then(sha1::Sha1::new);
 
-    if hash.len() == 40 {
-        let downloaded_hash = format!("{:x}", sha1::Sha1::digest(&data));
+    let tmp_path = path.with_extension(format!("part.{}", uuid::Uuid::new_v4()));
+    let file = fs::File::create(&tmp_path).await?;
+    let mut writer = tokio::io::BufWriter::new(file);
+
+    while let Some(chunk) = response.chunk().await? {
+        super::throttle::consume(chunk.len()).await;
+        if let Some(ref mut h) = hasher {
+            h.update(&chunk);
+        }
+        writer.write_all(&chunk).await?;
+    }
+    writer.flush().await?;
+    drop(writer);
+
+    if let Some(h) = hasher {
+        let downloaded_hash = format!("{:x}", h.finalize());
         if downloaded_hash != hash {
+            let _ = fs::remove_file(&tmp_path).await;
             if retries > 0 {
                 return try_download_file(client, url, path, hash, retries - 1).await;
             } else {
@@ -64,7 +81,7 @@ pub(crate) async fn try_download_file(
         }
     }
 
-    fs::write(path, &data).await?;
+    fs::rename(&tmp_path, path).await?;
 
     Ok(())
 }

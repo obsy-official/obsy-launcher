@@ -212,6 +212,14 @@ async function main() {
                 { id: "1.8.9 (OptiFine)", type: "modded", isLocal: true, releaseTime: "2015-12-09T10:00:00Z" }
               ];
             }
+            if (cmd === 'list_instances') {
+              return [
+                { id: "survival", name: "Survival", minecraftVersion: "1.21.4", loader: "fabric", loaderVersion: null, lastPlayed: null },
+                { id: "vanilla", name: "Vanilla", minecraftVersion: "1.21.4", loader: null, loaderVersion: null, lastPlayed: null },
+                { id: "creative", name: "Creative", minecraftVersion: "1.20.1", loader: "forge", loaderVersion: null, lastPlayed: null }
+              ];
+            }
+            if (cmd === 'list_instance_mods') return [];
             if (cmd === 'get_startup_time') return 142;
             if (cmd === 'get_app_memory_usage') return 38;
             if (cmd === 'get_wardrobe') return [];

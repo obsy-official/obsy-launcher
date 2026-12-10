@@ -4,6 +4,26 @@ import localCatalog from "../../../addons/catalog.json";
 export const DEFAULT_REMOTE_REGISTRY_URL =
   "https://raw.githubusercontent.com/obsy-official/obsy-launcher/main/addons/catalog.json";
 
+export const bundledModrinth = localCatalog.find(
+  (item) => item.id === "modrinth-browser",
+)!;
+
+function withBundledModrinth(catalog: AddonManifest[]): AddonManifest[] {
+  const available = catalog.find((item) => item.id === bundledModrinth.id);
+  if (
+    available &&
+    available.version.localeCompare(bundledModrinth.version, "en", {
+      numeric: true,
+    }) > 0
+  ) {
+    return catalog;
+  }
+  return [
+    ...catalog.filter((item) => item.id !== bundledModrinth.id),
+    { ...bundledModrinth, verified: true } as AddonManifest,
+  ];
+}
+
 const CATALOG_STORAGE_KEY = "obsy:addons_catalog:v2";
 
 export function getCachedCatalog(): AddonManifest[] {
@@ -23,7 +43,7 @@ export function getCachedCatalog(): AddonManifest[] {
       console.warn("[AddonCatalog] Failed to read cached catalog:", e);
     }
   }
-  return list.map((item) => ({ ...item, verified: true }));
+  return withBundledModrinth(list).map((item) => ({ ...item, verified: true }));
 }
 
 export function saveCachedCatalog(catalog: AddonManifest[]) {
@@ -66,7 +86,10 @@ export async function fetchRemoteCatalog(
           verified: true,
         }));
         saveCachedCatalog(verifiedAddons);
-        return { addons: verifiedAddons, fromCache: false };
+        return {
+          addons: withBundledModrinth(verifiedAddons),
+          fromCache: false,
+        };
       }
     }
   } catch (err) {

@@ -14,12 +14,18 @@ import { StoreTabContent, type StoreCategoryItem } from "./StoreTabContent";
 import { UrlInstallModal } from "./UrlInstallModal";
 import { Activity, Layers, Palette, Wrench, Zap } from "lucide-react";
 
-export const AddonsModalDialogContent: React.FC = () => {
+export const AddonsModalDialogContent = ({
+  initialSearch = "",
+}: {
+  initialSearch?: string;
+}) => {
   const fileInputRef = useRef<HTMLInputElement>(null);
 
+  const installedAddons = useAddonStore((s) => s.installedAddons);
+  const catalog = useAddonStore((s) => s.catalog);
+  const isLoading = useAddonStore((s) => s.isLoading);
+  const isRefreshingCatalog = useAddonStore((s) => s.isRefreshingCatalog);
   const {
-    installedAddons,
-    catalog,
     installAddon,
     installFromArchive,
     installFromBytes,
@@ -30,12 +36,10 @@ export const AddonsModalDialogContent: React.FC = () => {
     toggleAddon,
     isInstalled,
     isEnabled,
-    isLoading,
-    isRefreshingCatalog,
-  } = useAddonStore();
+  } = useAddonStore.getState();
 
   const { t } = useTranslation();
-  const [search, setSearch] = useState("");
+  const [search, setSearch] = useState(initialSearch);
   const [selectedCategory, setSelectedCategory] = useState<string>("all");
   const [uploadError, setUploadError] = useState<string | null>(null);
   const [installingId, setInstallingId] = useState<string | null>(null);

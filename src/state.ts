@@ -17,6 +17,7 @@ export interface LauncherState {
   javaPath: string | null;
   closeAfterLaunch: boolean;
   launchBehavior?: "keep" | "hide" | "exit";
+  downloadSpeedLimitKbps?: number;
   releaseFilter: boolean;
   moddedFilter: boolean;
   snapshotFilter: boolean;
@@ -30,6 +31,28 @@ export interface MinecraftVersion {
   type: string;
   isLocal: boolean;
   releaseTime: string | null;
+}
+
+export interface GameInstance {
+  id: string;
+  name: string;
+  minecraftVersion: string;
+  loader: string | null;
+  loaderVersion: string | null;
+  lastPlayed: number | null;
+  playtimeSeconds: number;
+}
+
+export interface InstanceMod {
+  filename: string;
+  enabled: boolean;
+  iconPng: string | null;
+}
+
+export interface ModDownload {
+  filename: string;
+  url: string;
+  sha512: string;
 }
 
 export interface Profile {
@@ -56,13 +79,31 @@ export interface WardrobeSkin {
   profileId: string | null;
 }
 
+interface BootstrapPayload {
+  state: LauncherState;
+  profiles: Profile[];
+  instances: GameInstance[];
+  startupTimeMs: number;
+}
+
+export function sortInstances(list: GameInstance[]): GameInstance[] {
+  return [...list].sort(
+    (a, b) =>
+      (b.lastPlayed ?? 0) - (a.lastPlayed ?? 0) ||
+      a.name.localeCompare(b.name, undefined, { numeric: true }),
+  );
+}
+
 interface LauncherStore {
   state: LauncherState | null;
   profiles: Profile[];
   versions: MinecraftVersion[];
+  instances: GameInstance[] | null;
   wardrobe: WardrobeSkin[];
   startupTimeMs: number | null;
   appMemoryMb: number | null;
+  bootstrap: () => Promise<void>;
+  setInstances: (instances: GameInstance[]) => void;
   fetchStartupTime: () => Promise<void>;
   fetchAppMemory: () => Promise<void>;
   fetchState: () => Promise<void>;
@@ -110,9 +151,32 @@ export const useLauncherStore = create<LauncherStore>((set, get) => ({
   state: null,
   profiles: [],
   versions: [],
+  instances: null,
   wardrobe: [],
   startupTimeMs: null,
   appMemoryMb: null,
+
+  bootstrap: async () => {
+    const payload = await safeInvoke<BootstrapPayload>("bootstrap_launcher");
+    if (payload) {
+      set({
+        state: payload.state,
+        profiles: payload.profiles,
+        instances: sortInstances(payload.instances),
+        startupTimeMs: payload.startupTimeMs > 0 ? payload.startupTimeMs : null,
+      });
+    } else {
+      await Promise.all([
+        get().fetchState(),
+        get().fetchProfiles(),
+        get().fetchStartupTime(),
+      ]);
+    }
+  },
+
+  setInstances: (instances: GameInstance[]) => {
+    set({ instances: sortInstances(instances) });
+  },
 
   fetchStartupTime: async () => {
     if (get().startupTimeMs !== null) return;

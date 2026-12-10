@@ -1,20 +1,32 @@
-import React, { useState } from "react";
+import { lazy, Suspense } from "react";
 import { Boxes } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogTrigger } from "@/components/ui/dialog";
 import { useAddonStore } from "@/lib/addons/addonStore";
-import { AddonsModalDialogContent } from "./AddonsModalDialogContent";
 
-export const AddonsDialog: React.FC = () => {
+const AddonsModalDialogContent = lazy(() =>
+  import("./AddonsModalDialogContent").then((mod) => ({
+    default: mod.AddonsModalDialogContent,
+  })),
+);
+
+interface AddonsDialogProps {
+  search: string | null;
+  onSearchChange: (search: string | null) => void;
+}
+
+export const AddonsDialog = ({ search, onSearchChange }: AddonsDialogProps) => {
   const { t } = useTranslation();
-  const [open, setOpen] = useState(false);
   const installedCount = Object.keys(
     useAddonStore((s) => s.installedAddons),
   ).length;
 
   return (
-    <Dialog open={open} onOpenChange={setOpen}>
+    <Dialog
+      open={search !== null}
+      onOpenChange={(open) => onSearchChange(open ? "" : null)}
+    >
       <DialogTrigger
         render={
           <Button
@@ -33,7 +45,11 @@ export const AddonsDialog: React.FC = () => {
         )}
       </DialogTrigger>
 
-      <AddonsModalDialogContent />
+      {search !== null && (
+        <Suspense fallback={null}>
+          <AddonsModalDialogContent initialSearch={search} />
+        </Suspense>
+      )}
     </Dialog>
   );
 };

@@ -1,43 +1,31 @@
 import { relaunch } from "@tauri-apps/plugin-process";
 import { check } from "@tauri-apps/plugin-updater";
-import { useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { listen } from "@tauri-apps/api/event";
 import { Header } from "./components/launcher/Header";
 import { addGameLog } from "./lib/logger";
-import { LaunchButton } from "./components/launcher/LaunchButton";
-import { ProfileSelector } from "./components/launcher/ProfileSelector";
-import { VersionSelector } from "./components/launcher/VersionSelector";
-import { Onboarding } from "./components/launcher/Onboarding";
+import { InstanceLibrary } from "./components/launcher/InstanceLibrary";
 import "./i18n";
 import { useLauncherStore } from "./state";
 import { useAddonStore } from "./lib/addons/addonStore";
-import { PluginSlot } from "./components/addons/PluginSlot";
-import {
-  AnimatePresence,
-  LazyMotion,
-  MotionConfig,
-  domAnimation,
-  m,
-} from "framer-motion";
+
+const Onboarding = lazy(() =>
+  import("./components/launcher/Onboarding").then((mod) => ({
+    default: mod.Onboarding,
+  })),
+);
 
 const App = () => {
-  const {
-    state,
-    fetchState,
-    fetchProfiles,
-    fetchVersions,
-    fetchStartupTime,
-    fetchAppMemory,
-    refreshProfileSkin,
-    refreshProfileToken,
-  } = useLauncherStore();
+  const hasState = useLauncherStore((s) => s.state !== null);
+  const language = useLauncherStore((s) => s.state?.language);
+  const selectedProfileId = useLauncherStore((s) => s.state?.selectedProfileId);
   const { t, i18n } = useTranslation();
+  const [addonSearch, setAddonSearch] = useState<string | null>(null);
   const [updateStatus, setUpdateStatus] = useState<string | null>(null);
   const [showOnboarding, setShowOnboarding] = useState(() => {
     return localStorage.getItem("hasCompletedOnboarding") !== "true";
   });
-  const isHiddenRef = useRef(false);
 
   useEffect(() => {
     let isMounted = true;
@@ -86,37 +74,22 @@ const App = () => {
       }
     };
 
-    checkForAppUpdates();
+    const { bootstrap, fetchVersions } = useLauncherStore.getState();
+
+    if (!import.meta.env.DEV) void checkForAppUpdates();
     useAddonStore.getState().initAddons();
-    fetchStartupTime().then(() => {
+    bootstrap().then(() => {
       const ms = useLauncherStore.getState().startupTimeMs;
       if (ms) {
         addGameLog("info", `[Obsy] Launcher initialized in ${ms} ms`);
       }
     });
-    fetchAppMemory();
-    fetchState();
-    fetchProfiles();
     fetchVersions();
-
-    const memInterval = setInterval(() => {
-      if (!isHiddenRef.current && !document.hidden) {
-        fetchAppMemory();
-      }
-    }, 5000);
 
     return () => {
       isMounted = false;
-      clearInterval(memInterval);
     };
-  }, [
-    t,
-    fetchState,
-    fetchProfiles,
-    fetchVersions,
-    fetchStartupTime,
-    fetchAppMemory,
-  ]);
+  }, [t]);
 
   useEffect(() => {
     const unlistenLog = listen<string>("minecraft-log", (event) => {
@@ -134,15 +107,11 @@ const App = () => {
 
   useEffect(() => {
     const applyHiddenState = (hidden: boolean) => {
-      isHiddenRef.current = hidden;
       document.documentElement.classList.toggle("obsy-paused", hidden);
       (window as unknown as { __obsyHidden?: boolean }).__obsyHidden = hidden;
       window.dispatchEvent(
         new CustomEvent("obsy:visibility", { detail: { hidden } }),
       );
-      if (!hidden) {
-        fetchAppMemory();
-      }
     };
 
     const handleVisibilityChange = () => {
@@ -162,71 +131,56 @@ const App = () => {
       unlistenVisibility.then((f) => f());
       applyHiddenState(false);
     };
-  }, [fetchAppMemory]);
+  }, []);
 
   useEffect(() => {
-    if (state?.language) {
-      i18n.changeLanguage(state.language === "RUSSIAN" ? "ru" : "en");
+    if (language) {
+      const nextLang = language === "RUSSIAN" ? "ru" : "en";
+      localStorage.setItem("obsy:lang", nextLang);
+      if (i18n.language !== nextLang) {
+        i18n.changeLanguage(nextLang);
+      }
     }
-  }, [state?.language, i18n]);
+  }, [language, i18n]);
 
   useEffect(() => {
-    if (state?.selectedProfileId) {
-      refreshProfileToken(state.selectedProfileId);
-      refreshProfileSkin(state.selectedProfileId);
+    if (selectedProfileId) {
+      const { refreshProfileToken, refreshProfileSkin } =
+        useLauncherStore.getState();
+      refreshProfileToken(selectedProfileId);
+      refreshProfileSkin(selectedProfileId);
     }
-  }, [state?.selectedProfileId, refreshProfileSkin, refreshProfileToken]);
+  }, [selectedProfileId]);
 
   return (
-    <LazyMotion features={domAnimation}>
-      <MotionConfig reducedMotion="user">
-        <div className="bg-background text-foreground flex h-screen w-screen flex-col overflow-hidden font-sans">
-          {showOnboarding && (
-            <Onboarding
-              onComplete={() => {
-                localStorage.setItem("hasCompletedOnboarding", "true");
-                setShowOnboarding(false);
-              }}
-            />
-          )}
-          <Header />
-          <main className="relative z-10 flex flex-1 flex-col items-center justify-center p-4">
-            <PluginSlot name="dashboard.widgets" className="mb-3" />
-            <AnimatePresence>
-              {state && (
-                <m.div
-                  initial={{ opacity: 0, y: 20, scale: 0.95 }}
-                  animate={{ opacity: 1, y: 0, scale: 1 }}
-                  transition={{ duration: 0.5, type: "spring", bounce: 0.3 }}
-                  className="flex max-w-full flex-row items-stretch gap-6"
-                >
-                  <div className="bg-card border-border/50 relative flex w-96 max-w-full flex-col gap-6 overflow-hidden rounded-xl border p-6 shadow-2xl backdrop-blur-md">
-                    <div className="from-primary/5 pointer-events-none absolute inset-0 bg-gradient-to-br to-transparent" />
-                    {updateStatus && (
-                      <m.div
-                        initial={{ opacity: 0, y: -10 }}
-                        animate={{ opacity: 1, y: 0 }}
-                        className="text-primary relative z-10 animate-pulse text-center text-sm font-medium"
-                      >
-                        {updateStatus}
-                      </m.div>
-                    )}
-                    <div className="relative z-10 flex h-full flex-col gap-6">
-                      <ProfileSelector />
-                      <VersionSelector />
-                      <LaunchButton />
-                    </div>
-                  </div>
-
-                  {/* Side Slot: Extensible for 3D Skin Viewer and custom side widgets */}
-                  <PluginSlot name="dashboard.side" />
-                </m.div>
-              )}
-            </AnimatePresence>
-          </main>
-        </div>
-      </MotionConfig>
-    </LazyMotion>
+    <div className="bg-background text-foreground flex h-screen w-screen flex-col overflow-hidden font-sans">
+      {showOnboarding && (
+        <Suspense fallback={null}>
+          <Onboarding
+            onComplete={() => {
+              localStorage.setItem("hasCompletedOnboarding", "true");
+              setShowOnboarding(false);
+            }}
+          />
+        </Suspense>
+      )}
+      <Header addonSearch={addonSearch} onAddonSearchChange={setAddonSearch} />
+      <main className="min-h-0 flex-1 overflow-y-auto">
+        {updateStatus && (
+          <p
+            role="status"
+            className="text-primary px-6 pt-3 text-center text-sm"
+          >
+            {updateStatus}
+          </p>
+        )}
+        {hasState && (
+          <InstanceLibrary
+            onOpenModrinthAddon={() => setAddonSearch("Modrinth")}
+          />
+        )}
+      </main>
+    </div>
   );
 };
 

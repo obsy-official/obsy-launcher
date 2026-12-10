@@ -111,7 +111,7 @@ pub async fn refresh_profile_skin(
             state.profile_store.save(&profiles)?;
         }
     } else {
-        let client = reqwest::Client::new();
+        let client = crate::open_launcher::utils::get_http_client();
         let encoded_username = profile
             .username
             .chars()

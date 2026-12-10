@@ -50,7 +50,7 @@ export const StoreAddonCard: React.FC<StoreAddonCardProps> = ({
   const { t } = useTranslation();
 
   return (
-    <div className="border-border/40 bg-card/60 hover:border-border/70 flex items-center justify-between gap-4 rounded-xl border p-3.5 backdrop-blur-sm transition-colors">
+    <div className="border-border/40 bg-card/85 hover:border-border/70 flex items-center justify-between gap-4 rounded-xl border p-3.5 transition-colors">
       <div className="flex min-w-0 flex-1 items-start gap-3.5">
         <div className="bg-primary/10 text-primary border-primary/20 mt-0.5 flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border">
           {addon.category === "integration" && <Activity className="h-5 w-5" />}

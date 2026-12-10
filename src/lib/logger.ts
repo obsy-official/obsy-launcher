@@ -10,9 +10,15 @@ let listeners: ((logs: LogEntry[]) => void)[] = [];
 
 let counter = 0;
 const nextId = () => `${Date.now()}-${++counter}`;
+let pendingNotifyFrame: number | null = null;
 
 export const notifyListeners = () => {
-  listeners.forEach((l) => l([...globalLogs]));
+  if (pendingNotifyFrame !== null) return;
+  pendingNotifyFrame = requestAnimationFrame(() => {
+    pendingNotifyFrame = null;
+    const snapshot = [...globalLogs];
+    listeners.forEach((l) => l(snapshot));
+  });
 };
 
 const originalLog = console.log;
@@ -27,7 +33,9 @@ export const addGameLog = (type: LogEntry["type"], message: string) => {
     message,
     timestamp: new Date().toLocaleTimeString(),
   });
-  if (globalLogs.length > 1000) globalLogs.shift();
+  if (globalLogs.length > 1000) {
+    globalLogs.splice(0, globalLogs.length - 1000);
+  }
   notifyListeners();
 
   if (import.meta.env.DEV) {
@@ -65,7 +73,9 @@ const intercept = (
     message,
     timestamp: new Date().toLocaleTimeString(),
   });
-  if (globalLogs.length > 1000) globalLogs.shift();
+  if (globalLogs.length > 1000) {
+    globalLogs.splice(0, globalLogs.length - 1000);
+  }
   notifyListeners();
 };
 

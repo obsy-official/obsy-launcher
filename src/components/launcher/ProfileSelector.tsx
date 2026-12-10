@@ -23,7 +23,6 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useMsaAuth } from "@/lib/useMsaAuth";
 import { useLauncherStore } from "@/state";
 import { invoke } from "@tauri-apps/api/core";
-import { AnimatePresence, m } from "framer-motion";
 import {
   ChevronsUpDown,
   ExternalLink,
@@ -37,8 +36,11 @@ import { useTranslation } from "react-i18next";
 import { ProfileAvatar } from "./ProfileAvatar";
 
 export const ProfileSelector = () => {
-  const { state, profiles, selectProfile, addOfflineProfile, removeProfile } =
-    useLauncherStore();
+  const hasState = useLauncherStore((s) => s.state !== null);
+  const selectedProfileId = useLauncherStore(
+    (s) => s.state?.selectedProfileId ?? null,
+  );
+  const profiles = useLauncherStore((s) => s.profiles);
   const { t } = useTranslation();
 
   const [open, setOpen] = useState(false);
@@ -55,20 +57,18 @@ export const ProfileSelector = () => {
     setIsDialogOpen(false);
   });
 
-  if (!state) return null;
+  if (!hasState) return null;
 
   const handleAddProfile = () => {
     const trimmed = newUsername.trim();
     if (trimmed) {
-      addOfflineProfile(trimmed);
+      useLauncherStore.getState().addOfflineProfile(trimmed);
       setNewUsername("");
       setIsDialogOpen(false);
     }
   };
 
-  const selectedProfile = profiles.find(
-    (p) => p.id === state.selectedProfileId,
-  );
+  const selectedProfile = profiles.find((p) => p.id === selectedProfileId);
 
   return (
     <div className="flex w-full flex-col gap-2">
@@ -88,9 +88,11 @@ export const ProfileSelector = () => {
             {selectedProfile ? (
               <div className="flex min-w-0 flex-1 items-center gap-2 overflow-hidden pl-0.5 text-left">
                 <ProfileAvatar username={selectedProfile.username} />
-                <span className="truncate font-medium">
-                  {selectedProfile.username}{" "}
-                  <span className="text-muted-foreground text-xs font-normal">
+                <span className="flex min-w-0 items-baseline gap-1">
+                  <span className="truncate font-medium">
+                    {selectedProfile.username}
+                  </span>
+                  <span className="text-muted-foreground shrink-0 text-xs font-normal">
                     (
                     {selectedProfile.microsoft
                       ? t("profile.microsoft")
@@ -104,7 +106,7 @@ export const ProfileSelector = () => {
                 {t("profile.selectAccount")}
               </span>
             )}
-            <ChevronsUpDown className="ml-2 h-4 w-4 shrink-0 opacity-50" />
+            <ChevronsUpDown className="h-4 w-4 shrink-0 opacity-50" />
           </PopoverTrigger>
           <PopoverContent>
             {profiles.length === 0 ? (
@@ -139,10 +141,10 @@ export const ProfileSelector = () => {
                         key={p.id}
                         value={p.id}
                         onSelect={() => {
-                          selectProfile(p.id);
+                          useLauncherStore.getState().selectProfile(p.id);
                           setOpen(false);
                         }}
-                        data-checked={state.selectedProfileId === p.id}
+                        data-checked={selectedProfileId === p.id}
                       >
                         <div className="flex w-full items-center justify-between pr-1">
                           <div className="flex min-w-0 items-center gap-2.5">
@@ -176,19 +178,17 @@ export const ProfileSelector = () => {
               }
             }}
           >
-            <m.div whileHover={{ scale: 1.05 }} whileTap={{ scale: 0.95 }}>
-              <DialogTrigger
-                render={
-                  <Button
-                    variant="outline"
-                    size="icon"
-                    className="hover:bg-primary/10 hover:text-primary transition-colors"
-                  />
-                }
-              >
-                <Plus className="h-4 w-4" />
-              </DialogTrigger>
-            </m.div>
+            <DialogTrigger
+              render={
+                <Button
+                  variant="outline"
+                  size="icon"
+                  className="hover:bg-primary/10 hover:text-primary transition-all hover:scale-105 active:scale-95"
+                />
+              }
+            >
+              <Plus className="h-4 w-4" />
+            </DialogTrigger>
             <DialogContent className="sm:max-w-md">
               <DialogHeader>
                 <DialogTitle>{t("profile.addProfileTitle")}</DialogTitle>
@@ -208,12 +208,7 @@ export const ProfileSelector = () => {
                     value="offline"
                     className="mt-0 flex flex-col gap-4 py-4"
                   >
-                    <m.div
-                      initial={{ opacity: 0, x: -10 }}
-                      animate={{ opacity: 1, x: 0 }}
-                      transition={{ duration: 0.2 }}
-                      className="flex flex-col gap-4"
-                    >
+                    <div className="animate-in fade-in flex flex-col gap-4 duration-150">
                       <div className="flex flex-col gap-2">
                         <Label htmlFor="username">
                           {t("profile.username")}
@@ -236,19 +231,14 @@ export const ProfileSelector = () => {
                       >
                         {t("profile.addOfflineProfile")}
                       </Button>
-                    </m.div>
+                    </div>
                   </TabsContent>
 
                   <TabsContent
                     value="microsoft"
                     className="mt-0 flex flex-col gap-4 py-4"
                   >
-                    <m.div
-                      initial={{ opacity: 0, x: 10 }}
-                      animate={{ opacity: 1, x: 0 }}
-                      transition={{ duration: 0.2 }}
-                      className="flex flex-col gap-4"
-                    >
+                    <div className="animate-in fade-in flex flex-col gap-4 duration-150">
                       {!msaData && !isMsaPolling && (
                         <Button
                           onClick={handleMsaAuth}
@@ -258,11 +248,7 @@ export const ProfileSelector = () => {
                         </Button>
                       )}
                       {msaData && (
-                        <m.div
-                          initial={{ opacity: 0, scale: 0.95 }}
-                          animate={{ opacity: 1, scale: 1 }}
-                          className="flex flex-col items-center justify-center gap-4 py-4 text-center"
-                        >
+                        <div className="animate-in fade-in zoom-in-95 flex flex-col items-center justify-center gap-4 py-4 text-center duration-150">
                           <p className="text-muted-foreground text-sm">
                             {t("profile.microsoftLoginInstructions")}
                           </p>
@@ -285,46 +271,33 @@ export const ProfileSelector = () => {
                             <Loader2 className="text-primary h-4 w-4 animate-spin" />
                             {t("profile.microsoftLoginWaiting")}
                           </div>
-                        </m.div>
+                        </div>
                       )}
                       {msaError && (
-                        <m.div
-                          initial={{ opacity: 0 }}
-                          animate={{ opacity: 1 }}
-                          className="text-destructive bg-destructive/10 mt-2 rounded-md p-2 text-center text-sm"
-                        >
+                        <div className="text-destructive bg-destructive/10 animate-in fade-in mt-2 rounded-md p-2 text-center text-sm duration-150">
                           {t("profile.microsoftLoginError")}: {msaError}
-                        </m.div>
+                        </div>
                       )}
-                    </m.div>
+                    </div>
                   </TabsContent>
                 </div>
               </Tabs>
             </DialogContent>
           </Dialog>
 
-          <AnimatePresence>
-            {state.selectedProfileId && (
-              <m.div
-                initial={{ opacity: 0, scale: 0.8 }}
-                animate={{ opacity: 1, scale: 1 }}
-                exit={{ opacity: 0, scale: 0.8 }}
-                transition={{ type: "spring", stiffness: 500, damping: 30 }}
-              >
-                <m.div whileHover={{ scale: 1.05 }} whileTap={{ scale: 0.95 }}>
-                  <Button
-                    variant="destructive"
-                    size="icon"
-                    title={t("profile.deleteTooltip")}
-                    onClick={() => removeProfile(state.selectedProfileId!)}
-                    className="hover:bg-destructive/90 transition-colors hover:shadow-md"
-                  >
-                    <Trash2 className="h-4 w-4" />
-                  </Button>
-                </m.div>
-              </m.div>
-            )}
-          </AnimatePresence>
+          {selectedProfileId && (
+            <Button
+              variant="destructive"
+              size="icon"
+              title={t("profile.deleteTooltip")}
+              onClick={() =>
+                useLauncherStore.getState().removeProfile(selectedProfileId)
+              }
+              className="hover:bg-destructive/90 animate-in fade-in zoom-in-95 transition-all duration-150 hover:scale-105 hover:shadow-md active:scale-95"
+            >
+              <Trash2 className="h-4 w-4" />
+            </Button>
+          )}
         </div>
       </div>
     </div>
