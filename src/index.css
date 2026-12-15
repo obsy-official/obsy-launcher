@@ -194,11 +194,24 @@ input[id*="hidden-input"],
 }
 
 @media (min-width: 900px) {
-  .instance-library[data-sidebar="true"] {
+  .instance-library {
     grid-template-areas:
       "heading profile"
       "content profile";
     grid-template-columns: minmax(0, 1fr) auto;
-    grid-template-rows: auto 1fr;
+    grid-template-rows: auto minmax(0, 1fr);
   }
+
+  .instance-library-content {
+    align-self: stretch;
+    overflow-y: auto;
+    padding-inline-end: 0.5rem;
+    scrollbar-gutter: stable;
+  }
+}
+
+[data-slot="dialog-content"] > ul.overflow-y-auto {
+  margin-inline-end: -0.75rem;
+  padding-inline-end: 1.25rem;
+  scrollbar-gutter: stable;
 }

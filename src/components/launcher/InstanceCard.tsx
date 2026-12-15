@@ -87,7 +87,7 @@ export const InstanceCard = memo(function InstanceCard({
     coverByLoader.get(instance.loader ?? "") ?? defaultCover;
 
   return (
-    <article className="group/card hover:border-primary/30 relative flex h-full flex-col overflow-hidden rounded-xl border bg-neutral-900/80 transition-colors">
+    <article className="relative flex h-full flex-col overflow-hidden rounded-xl border bg-neutral-900/80">
       <div
         aria-hidden="true"
         className="relative h-[72px] shrink-0 bg-neutral-800"
@@ -128,14 +128,10 @@ export const InstanceCard = memo(function InstanceCard({
         type="button"
         onClick={onOpen}
         aria-label={t("instances.openNamed", { name: instance.name })}
-        className="group/open focus-visible:ring-primary/65 absolute inset-0 z-10 cursor-pointer rounded-[inherit] outline-none focus-visible:ring-2 focus-visible:ring-inset"
+        title={t("instances.manage")}
+        className="focus-visible:ring-primary/65 absolute top-2 right-12 z-10 grid size-8 cursor-pointer place-items-center rounded-full border border-white/15 bg-neutral-950/85 text-white transition-colors outline-none hover:bg-neutral-700 focus-visible:ring-2"
       >
-        <span
-          title={t("instances.manage")}
-          className="absolute top-2 right-12 grid size-8 place-items-center rounded-full border border-white/15 bg-neutral-950/85 text-white transition-colors group-hover/open:bg-neutral-700"
-        >
-          <Settings aria-hidden="true" className="size-4" strokeWidth={1.5} />
-        </span>
+        <Settings aria-hidden="true" className="size-4" strokeWidth={1.5} />
       </button>
       <LaunchButton
         instance={instance}

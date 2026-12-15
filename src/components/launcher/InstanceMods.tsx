@@ -1,9 +1,18 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { Package, Puzzle, RotateCw } from "lucide-react";
+import { Package, Puzzle, RotateCw, Trash2 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { PluginSlot } from "@/components/addons/PluginSlot";
 import { Button } from "@/components/ui/button";
+import {
+  Dialog,
+  DialogClose,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import { Switch } from "@/components/ui/switch";
 import { useAddonSlots } from "@/lib/addons/registry";
 import type { GameInstance, InstanceMod, ModDownload } from "@/state";
@@ -42,18 +51,28 @@ export function InstanceMods({
   const { t } = useTranslation();
   const [mods, setMods] = useState<InstanceMod[] | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [pending, setPending] = useState<string | null>(null);
+  const [pending, setPending] = useState(false);
+  const [modToDelete, setModToDelete] = useState<InstanceMod | null>(null);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
+  const [catalogRevision, setCatalogRevision] = useState(0);
+  const refreshRequest = useRef(0);
+  const refreshButton = useRef<HTMLButtonElement>(null);
+  const cancelButton = useRef<HTMLButtonElement>(null);
+  const deleteTrigger = useRef<HTMLButtonElement>(null);
   const slots = useAddonSlots("instance.mods");
 
   const refresh = useCallback(async () => {
+    const request = ++refreshRequest.current;
     try {
       const result = await invoke<InstanceMod[]>("list_instance_mods", {
         instanceId: instance.id,
       });
-      setMods(result);
-      setError(null);
+      if (request === refreshRequest.current) {
+        setMods(result);
+        setError(null);
+      }
     } catch (error) {
-      setError(String(error));
+      if (request === refreshRequest.current) setError(String(error));
     }
   }, [instance.id]);
 
@@ -67,28 +86,38 @@ export function InstanceMods({
   };
 
   const toggleMod = async (mod: InstanceMod) => {
-    setPending(mod.filename);
-    const nextEnabled = !mod.enabled;
+    setPending(true);
     try {
       await invoke("set_instance_mod_enabled", {
         instanceId: instance.id,
         filename: mod.filename,
-        enabled: nextEnabled,
+        enabled: !mod.enabled,
       });
-      setMods((prev) =>
-        prev
-          ? prev.map((m) =>
-              m.filename === mod.filename && m.enabled === mod.enabled
-                ? { ...m, enabled: nextEnabled }
-                : m,
-            )
-          : prev,
-      );
-      setError(null);
+      await refresh();
     } catch (error) {
       setError(String(error));
     } finally {
-      setPending(null);
+      setPending(false);
+    }
+  };
+
+  const deleteMod = async () => {
+    if (!modToDelete || busy || pending) return;
+    setPending(true);
+    setDeleteError(null);
+    try {
+      await invoke("delete_instance_mod", {
+        instanceId: instance.id,
+        filename: modToDelete.filename,
+        enabled: modToDelete.enabled,
+      });
+      setCatalogRevision((revision) => revision + 1);
+      await refresh();
+      setModToDelete(null);
+    } catch (error) {
+      setDeleteError(String(error));
+    } finally {
+      setPending(false);
     }
   };
 
@@ -112,6 +141,7 @@ export function InstanceMods({
         </h2>
         <div className="flex items-center gap-2">
           <Button
+            ref={refreshButton}
             variant="ghost"
             size="icon"
             type="button"
@@ -125,6 +155,7 @@ export function InstanceMods({
             !busy &&
             (slots.length > 0 ? (
               <PluginSlot
+                key={catalogRevision}
                 name="instance.mods"
                 instance={instance}
                 installMod={installMod}
@@ -179,16 +210,85 @@ export function InstanceMods({
                   {mod.filename}
                 </span>
               </div>
-              <Switch
-                aria-label={t("instances.modEnabled", { name: mod.filename })}
-                checked={mod.enabled}
-                disabled={busy || pending !== null}
-                onCheckedChange={() => void toggleMod(mod)}
-              />
+              <div className="flex shrink-0 items-center gap-2">
+                <Switch
+                  aria-label={t("instances.modEnabled", { name: mod.filename })}
+                  checked={mod.enabled}
+                  disabled={busy || pending}
+                  onCheckedChange={() => void toggleMod(mod)}
+                />
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon"
+                  className="text-destructive hover:bg-destructive/10 hover:text-destructive"
+                  disabled={busy || pending}
+                  aria-label={t("instances.deleteModNamed", {
+                    name: mod.filename,
+                  })}
+                  title={t("instances.deleteMod")}
+                  onClick={(event) => {
+                    deleteTrigger.current = event.currentTarget;
+                    setDeleteError(null);
+                    setModToDelete(mod);
+                  }}
+                >
+                  <Trash2 aria-hidden="true" />
+                </Button>
+              </div>
             </li>
           ))}
         </ul>
       )}
+      <Dialog
+        open={modToDelete !== null}
+        onOpenChange={(open) => {
+          if (!open && !pending) setModToDelete(null);
+        }}
+      >
+        <DialogContent
+          initialFocus={cancelButton}
+          finalFocus={() =>
+            deleteTrigger.current?.isConnected
+              ? deleteTrigger.current
+              : refreshButton.current
+          }
+          showCloseButton={false}
+        >
+          <DialogHeader>
+            <DialogTitle>{t("instances.deleteMod")}</DialogTitle>
+            <DialogDescription className="wrap-anywhere">
+              {t("instances.confirmDeleteMod", { name: modToDelete?.filename })}
+            </DialogDescription>
+          </DialogHeader>
+          {deleteError && (
+            <p role="alert" className="text-sm break-words">
+              {t("instances.deleteModError", { detail: deleteError })}
+            </p>
+          )}
+          <DialogFooter>
+            <DialogClose
+              render={
+                <Button
+                  ref={cancelButton}
+                  variant="outline"
+                  disabled={pending}
+                />
+              }
+            >
+              {t("common.cancel")}
+            </DialogClose>
+            <Button
+              type="button"
+              variant="destructive"
+              disabled={busy || pending}
+              onClick={() => void deleteMod()}
+            >
+              {t("version.delete")}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </section>
   );
 }

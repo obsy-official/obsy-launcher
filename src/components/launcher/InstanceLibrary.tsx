@@ -73,6 +73,7 @@ export function InstanceLibrary({
   const [error, setError] = useState<string | null>(null);
   const focusHeading = useRef(false);
   const heading = useRef<HTMLHeadingElement>(null);
+  const content = useRef<HTMLDivElement>(null);
   const launch = useInstanceLaunch();
 
   const refresh = useCallback(async () => {
@@ -104,6 +105,7 @@ export function InstanceLibrary({
   const instance = instances?.find(({ id }) => id === openedId);
   useEffect(() => {
     if (focusHeading.current && (instance || openedId === null)) {
+      content.current?.scrollTo({ top: 0, behavior: "instant" });
       heading.current?.focus();
       focusHeading.current = false;
     }
@@ -140,10 +142,7 @@ export function InstanceLibrary({
   }, [instances, i18n.language]);
 
   return (
-    <div
-      className="instance-library mx-auto w-full max-w-7xl items-start gap-x-5 gap-y-4 px-6 py-6 lg:px-8"
-      data-sidebar={hasSidebar}
-    >
+    <div className="instance-library mx-auto w-full max-w-7xl shrink-0 items-start gap-x-3 gap-y-4 px-6 py-6 min-[900px]:min-h-0 min-[900px]:flex-1 lg:px-8">
       <div className="min-w-0 space-y-4 [grid-area:heading]">
         {instance ? (
           <>
@@ -211,7 +210,7 @@ export function InstanceLibrary({
           </div>
         )}
       </div>
-      <aside className="min-w-0 space-y-3 [grid-area:profile]">
+      <aside className="min-w-0 space-y-3 [grid-area:profile] min-[900px]:max-h-full min-[900px]:overflow-y-auto">
         {hasSidebar && (
           <PluginSlot
             name="dashboard.side"
@@ -226,7 +225,10 @@ export function InstanceLibrary({
           <ProfileSelector />
         </div>
       </aside>
-      <div className="min-w-0 space-y-4 [grid-area:content]">
+      <div
+        ref={content}
+        className="instance-library-content min-w-0 space-y-4 [grid-area:content]"
+      >
         <PluginSlot name="dashboard.widgets" />
         <LaunchFeedback launch={launch} />
         {error && (

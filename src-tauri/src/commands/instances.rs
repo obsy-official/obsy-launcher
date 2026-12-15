@@ -379,6 +379,37 @@ pub fn set_instance_mod_enabled(
     set_mod_enabled(&instance_mods_dir(&instance_id)?, &filename, enabled)
 }
 
+fn delete_mod(directory: &Path, filename: &str, enabled: bool) -> Result<(), String> {
+    validate_mod_filename(filename)?;
+    let path = if enabled {
+        directory.join(filename)
+    } else {
+        directory.join(format!("{filename}.disabled"))
+    };
+    match std::fs::symlink_metadata(&path) {
+        Ok(metadata) if !metadata.is_file() => return Err("Invalid mod file".into()),
+        Ok(_) => {}
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error.to_string()),
+    }
+    match std::fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error.to_string()),
+    }
+}
+
+#[tauri::command]
+pub fn delete_instance_mod(
+    instance_id: String,
+    filename: String,
+    enabled: bool,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    ensure_game_is_closed(&state)?;
+    delete_mod(&instance_mods_dir(&instance_id)?, &filename, enabled)
+}
+
 #[tauri::command]
 pub async fn install_instance_mod(
     instance_id: String,
@@ -472,6 +503,26 @@ mod tests {
             std::fs::read(path.join("example.jar.disabled")).unwrap(),
             b"original"
         );
+        std::fs::remove_dir_all(path).unwrap();
+    }
+
+    #[test]
+    fn delete_mod_only_removes_the_selected_file() {
+        let path = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        std::fs::create_dir(&path).unwrap();
+        std::fs::write(path.join("example.jar"), b"enabled").unwrap();
+        std::fs::write(path.join("example.jar.disabled"), b"disabled").unwrap();
+        std::fs::create_dir(path.join("directory.jar")).unwrap();
+
+        assert!(delete_mod(&path, "../example.jar", true).is_err());
+        assert!(delete_mod(&path, "directory.jar", true).is_err());
+        delete_mod(&path, "example.jar", false).unwrap();
+        assert!(!path.join("example.jar.disabled").exists());
+        assert!(path.join("example.jar").is_file());
+        delete_mod(&path, "example.jar", true).unwrap();
+        delete_mod(&path, "example.jar", true).unwrap();
+        assert!(!path.join("example.jar").exists());
+
         std::fs::remove_dir_all(path).unwrap();
     }
 }

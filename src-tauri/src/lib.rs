@@ -310,6 +310,7 @@ pub fn run() {
             commands::instances::list_instances,
             commands::instances::list_instance_mods,
             commands::instances::set_instance_mod_enabled,
+            commands::instances::delete_instance_mod,
             commands::instances::install_instance_mod,
             commands::instances::download_instance_file,
             commands::instances::read_instance_zip_entry,
