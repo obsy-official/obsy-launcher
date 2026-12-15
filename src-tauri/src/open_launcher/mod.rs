@@ -222,17 +222,21 @@ impl Launcher {
     /// * `java_executable` - The path to the Java executable (e.g. `java` for linux, `java.exe` for windows).
     /// * `version` - The version of Minecraft to launch. (`version::Version` struct)
     /// # Example
-    /// ```
-    /// use open_launcher::{auth, version, Launcher};
-    /// let mut launcher = Launcher::new(
+    /// ```no_run
+    /// use obsy_launcher_lib::open_launcher::{version::Version, Launcher};
+    ///
+    /// # #[tokio::main]
+    /// # async fn main() {
+    /// let launcher = Launcher::new(
     ///     "/home/user/.open_launcher",
     ///     "/usr/bin/java",
-    ///     version::Version {
+    ///     Version {
     ///         minecraft_version: "1.20.2".to_string(),
     ///         loader: Some("quilt".to_string()),
     ///         loader_version: Some("0.25.0".to_string()),
     ///     }
-    /// );
+    /// ).await;
+    /// # }
     /// ```
     pub async fn new(game_dir: &str, java_executable: &str, version: version::Version) -> Self {
         let game_dir = game_dir.replace("/", std::path::MAIN_SEPARATOR_STR);
@@ -298,7 +302,10 @@ impl Launcher {
     /// * `arg` - The argument to add.
     /// # Example
     /// ```
+    /// # use obsy_launcher_lib::open_launcher::Launcher;
+    /// # fn configure(launcher: &mut Launcher) {
     /// launcher.jvm_arg("-Xmx2G");
+    /// # }
     /// ```
     pub fn jvm_arg(&mut self, arg: &str) {
         self.args.push(arg.to_string());
@@ -309,7 +316,10 @@ impl Launcher {
     /// * `arg` - The argument to add.
     /// # Example
     /// ```
+    /// # use obsy_launcher_lib::open_launcher::Launcher;
+    /// # fn configure(launcher: &mut Launcher) {
     /// launcher.arg("--demo");
+    /// # }
     /// ```
     pub fn arg(&mut self, arg: &str) {
         self.game_args.push(arg.to_string());
@@ -319,20 +329,30 @@ impl Launcher {
     /// # Arguments
     /// * `auth` - The authentication details.
     /// # Example
-    /// Online auth:
+    /// Online authentication
+    ///
     /// ```
-    /// launcher.auth(auth::Auth::new(
-    ///     username: "username".to_string(),
-    ///     uuid: "uuid".to_string(),
-    ///     access_token: "access_token".to_string(),
-    ///     user_type: "msa".to_string(),
-    ///     user_properties: "{}".to_string(),
+    /// use obsy_launcher_lib::open_launcher::auth::Auth;
+    /// # use obsy_launcher_lib::open_launcher::Launcher;
+    /// # fn configure(launcher: &mut Launcher) {
+    /// launcher.auth(Auth::new(
+    ///     "msa".to_string(),
+    ///     "{}".to_string(),
+    ///     "username".to_string(),
+    ///     "profile_uuid".to_string(),
+    ///     "access_token".to_string(),
     /// ));
+    /// # }
     /// ```
-    /// # Example
-    /// Offline auth:
+    ///
+    /// Offline authentication
+    ///
     /// ```
-    /// launcher.auth(auth::OfflineAuth::new("username"));
+    /// use obsy_launcher_lib::open_launcher::auth::OfflineAuth;
+    /// # use obsy_launcher_lib::open_launcher::Launcher;
+    /// # fn configure(launcher: &mut Launcher) {
+    /// launcher.auth(OfflineAuth::new("Player"));
+    /// # }
     /// ```
     pub fn auth(&mut self, auth: auth::Auth) {
         self.auth = auth;
@@ -385,8 +405,14 @@ impl Launcher {
     /// # Returns
     /// * `Result<Command, Box<dyn std::error::Error + Send + Sync>>` - The command to launch the game.
     /// # Example
+    /// Build the command after installing the Minecraft version.
+    ///
     /// ```
-    /// let command = launcher.command().unwrap();
+    /// # use obsy_launcher_lib::open_launcher::Launcher;
+    /// # fn build_command(launcher: &mut Launcher) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    /// let command = launcher.command()?;
+    /// # Ok(())
+    /// # }
     /// ```
     pub fn command(&mut self) -> Result<Command, Box<dyn Error + Send + Sync>> {
         if self.version.profile.is_null() {

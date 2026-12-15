@@ -47,7 +47,10 @@ impl OfflineAuth {
     /// * `username` - The username of the user
     /// # Example
     /// ```
+    /// use obsy_launcher_lib::open_launcher::auth::OfflineAuth;
+    ///
     /// let auth = OfflineAuth::new("Player");
+    /// assert_eq!(auth.username, "Player");
     /// ```
     pub fn new(username: &str) -> Auth {
         let mut uuid = md5::compute(username.as_bytes());
